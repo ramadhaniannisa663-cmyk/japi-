@@ -16,7 +16,7 @@ export const translations = {
       catalog: 'Katalog',
       categories: 'Kategori',
       loans: 'Pinjaman',
-      member: 'Anggota',
+      member: 'Profil',
       admin: 'Portal Admin',
     },
     actions: {
@@ -222,6 +222,7 @@ export const translations = {
         members: 'Manajemen Anggota',
         loans: 'Pantau Pinjaman',
         approvals: 'Verifikasi Admin',
+        profile: 'Profil Admin',
       },
       kpiTotalBooks: 'Total Judul',
       kpiTotalCopies: 'Total Eksemplar',
@@ -279,7 +280,7 @@ export const translations = {
       catalog: 'Catalog',
       categories: 'Categories',
       loans: 'My Loans',
-      member: 'Member',
+      member: 'Profile',
       admin: 'Admin Portal',
     },
     actions: {
@@ -485,6 +486,7 @@ export const translations = {
         members: 'Member Directory',
         loans: 'Loan Circulation',
         approvals: 'Admin Verification',
+        profile: 'Admin Profile',
       },
       kpiTotalBooks: 'Total Titles',
       kpiTotalCopies: 'Total Copies',

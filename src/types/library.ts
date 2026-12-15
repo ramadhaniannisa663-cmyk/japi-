@@ -49,6 +49,7 @@ export interface Member {
   membershipTier: MembershipTier;
   status: MemberStatus;
   preferredLang: Lang;
+  avatarUrl?: string;
   activeLoansCount: number;
   totalBorrowedCount: number;
   createdAt?: Timestamp | Date;
@@ -107,6 +108,7 @@ export interface AdminRecord {
   department: string;
   approvedBy: string;
   clearanceId: string;
+  avatarUrl?: string;
   createdAt?: Timestamp | Date;
 }
 

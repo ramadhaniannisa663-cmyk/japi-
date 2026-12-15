@@ -37,7 +37,7 @@ import {
 } from './lib/firebase';
 import { INITIAL_BOOKS } from './data/seedCatalog';
 import { getCopy } from './i18n/translations';
-import { Book, Lang, Loan, Member, NotificationItem, ThemeMode } from './types/library';
+import { AdminRecord, Book, Lang, Loan, Member, NotificationItem, ThemeMode } from './types/library';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppView, Header } from './components/Header';
 import { UtilityToolbar } from './components/UtilityToolbar';
@@ -97,6 +97,7 @@ function LibraryApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [adminRecord, setAdminRecord] = useState<AdminRecord | null>(null);
   const [member, setMember] = useState<Member | null>(null);
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
   const [needsProfileCompletion, setNeedsProfileCompletion] = useState(false);
@@ -251,6 +252,7 @@ function LibraryApp() {
       setUser(currentUser);
       if (!currentUser) {
         setIsAdmin(false);
+        setAdminRecord(null);
         setMember(null);
         setLoans([]);
         setNotifications([]);
@@ -263,15 +265,28 @@ function LibraryApp() {
       setNeedsEmailVerification(false);
 
       try {
-        let adminFlag =
+        const isBootstrappedSuperAdmin =
           Boolean(currentUser.emailVerified) &&
           currentUser.email === BOOTSTRAP_SUPER_ADMIN_EMAIL;
 
-        if (!adminFlag) {
-          const adminDoc = await getDoc(doc(db, 'admins', currentUser.uid));
-          adminFlag = adminDoc.exists();
-        }
+        const adminDoc = await getDoc(doc(db, 'admins', currentUser.uid));
+        const adminFlag = isBootstrappedSuperAdmin || adminDoc.exists();
         setIsAdmin(adminFlag);
+        if (adminDoc.exists()) {
+          setAdminRecord(adminDoc.data() as AdminRecord);
+        } else if (isBootstrappedSuperAdmin) {
+          setAdminRecord({
+            uid: currentUser.uid,
+            email: currentUser.email || '',
+            fullName: currentUser.displayName || 'Super Admin',
+            role: 'super_admin',
+            department: 'Kepala Perpustakaan',
+            approvedBy: 'system',
+            clearanceId: 'BOOTSTRAP-SUPER-ADMIN',
+          });
+        } else {
+          setAdminRecord(null);
+        }
 
         const memberSnap = await getDoc(doc(db, 'members', currentUser.uid));
         if (memberSnap.exists()) {
@@ -601,8 +616,10 @@ function LibraryApp() {
     phone: string;
     institution: string;
     preferredLang: Lang;
+    avatarUrl?: string;
   }) => {
     if (!user) return;
+    const nextAvatar = data.avatarUrl ?? '';
     try {
       await updateDoc(doc(db, 'members', user.uid), {
         username: data.username,
@@ -610,12 +627,133 @@ function LibraryApp() {
         phone: data.phone,
         institution: data.institution,
         preferredLang: data.preferredLang,
+        avatarUrl: nextAvatar,
         updatedAt: serverTimestamp(),
       });
+
+      if (auth.currentUser && auth.currentUser.displayName !== data.fullName) {
+        await updateProfile(auth.currentUser, { displayName: data.fullName });
+      }
+
+      if (isAdmin) {
+        const adminRef = doc(db, 'admins', user.uid);
+        const adminSnap = await getDoc(adminRef);
+        if (adminSnap.exists()) {
+          await updateDoc(adminRef, {
+            fullName: data.fullName,
+            avatarUrl: nextAvatar,
+          });
+        } else if (
+          Boolean(user.emailVerified) &&
+          user.email === BOOTSTRAP_SUPER_ADMIN_EMAIL
+        ) {
+          await setDoc(adminRef, {
+            uid: user.uid,
+            email: user.email || '',
+            fullName: data.fullName,
+            role: 'super_admin',
+            department: adminRecord?.department || 'Kepala Perpustakaan',
+            approvedBy: user.uid,
+            clearanceId: 'BOOTSTRAP-SUPER-ADMIN',
+            avatarUrl: nextAvatar,
+            createdAt: serverTimestamp(),
+          });
+        }
+        setAdminRecord((prev) =>
+          prev ? { ...prev, fullName: data.fullName, avatarUrl: nextAvatar } : prev
+        );
+      }
+
       setLang(data.preferredLang);
-      setMember((prev) => (prev ? { ...prev, ...data } : prev));
+      setMember((prev) =>
+        prev ? { ...prev, ...data, avatarUrl: nextAvatar } : prev
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `members/${user.uid}`);
+    }
+  };
+
+  const handleUpdateAdminProfile = async (data: {
+    username: string;
+    fullName: string;
+    department: string;
+    phone: string;
+    institution: string;
+    preferredLang: Lang;
+    avatarUrl?: string;
+  }) => {
+    if (!user || !isAdmin) return;
+    const nextAvatar = data.avatarUrl ?? '';
+    try {
+      const adminRef = doc(db, 'admins', user.uid);
+      const adminSnap = await getDoc(adminRef);
+      if (adminSnap.exists()) {
+        await updateDoc(adminRef, {
+          fullName: data.fullName,
+          department: data.department,
+          avatarUrl: nextAvatar,
+        });
+      } else if (
+        Boolean(user.emailVerified) &&
+        user.email === BOOTSTRAP_SUPER_ADMIN_EMAIL
+      ) {
+        await setDoc(adminRef, {
+          uid: user.uid,
+          email: user.email || '',
+          fullName: data.fullName,
+          role: 'super_admin',
+          department: data.department,
+          approvedBy: user.uid,
+          clearanceId: 'BOOTSTRAP-SUPER-ADMIN',
+          avatarUrl: nextAvatar,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      const memberRef = doc(db, 'members', user.uid);
+      const memberSnap = await getDoc(memberRef);
+      if (memberSnap.exists()) {
+        await updateDoc(memberRef, {
+          username: data.username,
+          fullName: data.fullName,
+          phone: data.phone,
+          institution: data.institution,
+          preferredLang: data.preferredLang,
+          avatarUrl: nextAvatar,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (auth.currentUser && auth.currentUser.displayName !== data.fullName) {
+        await updateProfile(auth.currentUser, { displayName: data.fullName });
+      }
+
+      setLang(data.preferredLang);
+      setAdminRecord((prev) =>
+        prev
+          ? {
+              ...prev,
+              fullName: data.fullName,
+              department: data.department,
+              avatarUrl: nextAvatar,
+            }
+          : prev
+      );
+      setMember((prev) =>
+        prev
+          ? {
+              ...prev,
+              username: data.username,
+              fullName: data.fullName,
+              phone: data.phone,
+              institution: data.institution,
+              preferredLang: data.preferredLang,
+              avatarUrl: nextAvatar,
+            }
+          : prev
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `admins/${user.uid}`);
     }
   };
 
@@ -797,7 +935,10 @@ function LibraryApp() {
         onNavigate={navigateView}
         isSignedIn={Boolean(user)}
         isAdmin={isAdmin}
-        userDisplayName={member?.fullName || user?.displayName || user?.email || ''}
+        userDisplayName={
+          adminRecord?.fullName || member?.fullName || user?.displayName || user?.email || ''
+        }
+        avatarUrl={adminRecord?.avatarUrl || member?.avatarUrl || ''}
         onOpenAuth={() => navigateView('login')}
         onSignOut={handleSignOut}
       />
@@ -812,7 +953,7 @@ function LibraryApp() {
         onOpenNotifications={() => setNotificationsOpen(true)}
         isSignedIn={Boolean(user)}
         isAdmin={isAdmin}
-        onOpenAdminRegister={() => navigateView('admin-login')}
+        onOpenAdminPortal={() => navigateView('admin')}
       />
 
       {/* Actionable Return Reminder Banner when user has due-soon or overdue books */}
@@ -892,9 +1033,11 @@ function LibraryApp() {
           <MemberPortalView
             lang={lang}
             isSignedIn={Boolean(user)}
+            isAdmin={isAdmin}
             member={member}
             onUpdateProfile={handleUpdateMemberProfile}
             onOpenAuth={() => navigateView('login')}
+            onOpenAdminPortal={() => navigateView('admin')}
           />
         )}
 
@@ -917,9 +1060,14 @@ function LibraryApp() {
             lang={lang}
             user={user}
             isAdmin={isAdmin}
+            member={member}
+            adminRecord={adminRecord}
             books={books}
             onRefreshBooks={loadBooks}
             onSyncInitialCatalog={syncInitialCatalog}
+            onUpdateProfile={handleUpdateAdminProfile}
+            onSwitchToUserView={() => navigateView('member')}
+            onBackCatalog={() => navigateView('catalog')}
           />
         )}
       </main>
@@ -946,11 +1094,20 @@ function LibraryApp() {
             </button>
             <button
               type="button"
-              onClick={() => navigateView(isAdmin ? 'admin' : 'admin-login')}
+              onClick={() => navigateView('member')}
               className="hover:text-[var(--text-primary)] cursor-pointer"
             >
-              {isAdmin ? t.nav.admin : t.portal.adminLoginLink}
+              {t.nav.member}
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => navigateView('admin')}
+                className="hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {t.nav.admin}
+              </button>
+            )}
           </div>
         </div>
       </footer>

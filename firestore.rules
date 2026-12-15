@@ -100,7 +100,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'uid', 'username', 'memberCode', 'fullName', 'email', 'phone', 'institution',
-        'membershipTier', 'status', 'preferredLang', 'activeLoansCount',
+        'membershipTier', 'status', 'preferredLang', 'avatarUrl', 'activeLoansCount',
         'totalBorrowedCount', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
@@ -113,6 +113,7 @@ service cloud.firestore {
       data.membershipTier in ['standard', 'researcher', 'faculty'] &&
       data.status in ['active', 'suspended'] &&
       data.preferredLang in ['id', 'en'] &&
+      (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 200000)) &&
       data.activeLoansCount is int && data.activeLoansCount >= 0 && data.activeLoansCount <= 50 &&
       data.totalBorrowedCount is int && data.totalBorrowedCount >= 0 &&
       data.createdAt is timestamp &&
@@ -179,7 +180,7 @@ service cloud.firestore {
         'uid', 'email', 'fullName', 'role', 'department', 'approvedBy', 'clearanceId', 'createdAt'
       ]) &&
       data.keys().hasOnly([
-        'uid', 'email', 'fullName', 'role', 'department', 'approvedBy', 'clearanceId', 'createdAt'
+        'uid', 'email', 'fullName', 'role', 'department', 'approvedBy', 'clearanceId', 'avatarUrl', 'createdAt'
       ]) &&
       isValidId(data.uid) &&
       data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
@@ -188,6 +189,7 @@ service cloud.firestore {
       data.department is string && data.department.size() >= 2 && data.department.size() <= 120 &&
       data.approvedBy is string && data.approvedBy.size() >= 1 && data.approvedBy.size() <= 128 &&
       data.clearanceId is string && data.clearanceId.size() >= 4 && data.clearanceId.size() <= 128 &&
+      (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 200000)) &&
       data.createdAt is timestamp;
     }
 
@@ -294,7 +296,7 @@ service cloud.firestore {
                       isAdmin() ||
                       (
                         isOwner(memberId) && (
-                          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'fullName', 'phone', 'institution', 'preferredLang', 'updatedAt']) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'fullName', 'phone', 'institution', 'preferredLang', 'avatarUrl', 'updatedAt']) ||
                           (
                             existing().status == 'active' &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['activeLoansCount', 'totalBorrowedCount', 'updatedAt']) &&
@@ -410,9 +412,16 @@ service cloud.firestore {
                         existsAfter(/databases/$(database)/documents/system/superAdminLock)
                       )
                     );
-      allow update: if isValidId(adminId) && isSuperAdmin() && isValidAdmin(incoming()) &&
+      allow update: if isValidId(adminId) && isValidAdmin(incoming()) &&
                     incoming().uid == existing().uid &&
-                    incoming().createdAt == existing().createdAt;
+                    incoming().createdAt == existing().createdAt && (
+                      isSuperAdmin() ||
+                      (
+                        isAdmin() &&
+                        request.auth.uid == adminId &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'department', 'avatarUrl'])
+                      )
+                    );
       allow delete: if isValidId(adminId) && isSuperAdmin();
     }
 

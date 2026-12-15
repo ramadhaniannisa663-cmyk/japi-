@@ -6,7 +6,6 @@ import {
   Lock,
   Mail,
   MailCheck,
-  ShieldAlert,
   User,
   UserCheck,
   X,
@@ -90,7 +89,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onGoAdminRegister,
 }) => {
   const t = getCopy(lang);
-  const [tab, setTab] = useState<'signin' | 'register' | 'admin'>('register');
+  const [tab, setTab] = useState<'signin' | 'register'>('register');
 
   // Sign In fields
   const [loginEmail, setLoginEmail] = useState('');
@@ -268,8 +267,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     ? t.auth.registerTitle
     : tab === 'register'
     ? t.auth.registerTitle
-    : tab === 'admin'
-    ? t.auth.adminEnrollTab
     : t.auth.welcomeTitle;
 
   const headingDesc = needsEmailVerification
@@ -278,8 +275,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     ? t.auth.completeDesc
     : tab === 'register'
     ? t.auth.registerDesc
-    : tab === 'admin'
-    ? t.auth.adminPortalDesc
     : t.auth.welcomeDesc;
 
   return (
@@ -330,21 +325,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               }`}
             >
               {t.auth.signInTab}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('admin');
-                setErrorMsg('');
-                setInfoMsg('');
-              }}
-              className={`pb-2.5 border-b-2 transition-colors cursor-pointer ${
-                tab === 'admin'
-                  ? 'border-[var(--text-primary)] text-[var(--text-primary)]'
-                  : 'border-transparent text-[var(--text-muted)]'
-              }`}
-            >
-              {t.auth.adminEnrollTab}
             </button>
           </div>
         )}
@@ -638,30 +618,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         )}
 
-        {/* Admin Tab */}
-        {!isOnboarding && tab === 'admin' && (
-          <div className="space-y-4">
-            <div className="p-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] space-y-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>{t.auth.adminPortalRestricted}</span>
-              </div>
-              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                {t.auth.adminPortalDesc}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onGoAdminRegister();
-              }}
-              className="w-full py-3.5 px-5 rounded-lg bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] text-sm font-medium transition-colors cursor-pointer"
-            >
-              {t.auth.startAdminVerify}
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

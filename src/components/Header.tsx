@@ -3,6 +3,8 @@ import { Menu, X } from 'lucide-react';
 import { Lang } from '../types/library';
 import { getCopy } from '../i18n/translations';
 
+import { ProfileAvatar } from './ProfileAvatar';
+
 export type AppView =
   | 'catalog'
   | 'loans'
@@ -19,6 +21,7 @@ interface HeaderProps {
   isSignedIn: boolean;
   isAdmin: boolean;
   userDisplayName?: string;
+  avatarUrl?: string;
   onOpenAuth: () => void;
   onSignOut: () => void;
 }
@@ -30,6 +33,7 @@ export const Header: React.FC<HeaderProps> = ({
   isSignedIn,
   isAdmin,
   userDisplayName,
+  avatarUrl,
   onOpenAuth,
   onSignOut,
 }) => {
@@ -40,7 +44,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'catalog', label: t.nav.catalog },
     { id: 'loans', label: t.nav.loans },
     { id: 'member', label: t.nav.member },
-    { id: isAdmin ? 'admin' : 'admin-login', label: t.nav.admin },
+    ...(isAdmin ? [{ id: 'admin' as AppView, label: t.nav.admin }] : []),
   ];
 
   const handleNav = (view: AppView) => {
@@ -60,7 +64,7 @@ export const Header: React.FC<HeaderProps> = ({
           {t.brand}
         </button>
 
-        {/* Zone 2: 4 Clean Single-Line Nav Links */}
+        {/* Zone 2: Clean Single-Line Nav Links (Admin link hidden for regular users) */}
         <nav
           aria-label="Primary"
           className="hidden md:flex items-center gap-6 text-sm font-medium"
@@ -68,20 +72,26 @@ export const Header: React.FC<HeaderProps> = ({
           {navItems.map((item) => {
             const isActive =
               activeView === item.id ||
-              (item.id === 'admin-login' &&
-                (activeView === 'admin' || activeView === 'admin-register'));
+              (item.id === 'admin' && activeView === 'admin-register');
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => handleNav(item.id)}
-                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--text-primary)] ${
+                className={`inline-flex items-center gap-2 whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--text-primary)] ${
                   isActive
                     ? 'border-[var(--text-primary)] text-[var(--text-primary)]'
                     : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                {item.label}
+                {item.id === 'member' && isSignedIn && (
+                  <ProfileAvatar
+                    name={userDisplayName || 'A'}
+                    avatarUrl={avatarUrl}
+                    size="xs"
+                  />
+                )}
+                <span>{item.label}</span>
               </button>
             );
           })}

@@ -755,16 +755,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                 )}
               </div>
 
-              <div className="border-t border-[var(--border-hairline)] pt-5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <span className="text-[var(--text-secondary)]">{t.portal.librarianPrompt}</span>
-                <button
-                  type="button"
-                  onClick={() => onSwitchMode('admin-login')}
-                  className="font-semibold text-[var(--text-primary)] hover:underline cursor-pointer"
-                >
-                  {t.portal.adminLoginLink}
-                </button>
-              </div>
             </>
           ) : (
             /* Admin Login Portal Mode */

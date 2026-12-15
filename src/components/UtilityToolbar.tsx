@@ -13,7 +13,7 @@ interface UtilityToolbarProps {
   onOpenNotifications: () => void;
   isSignedIn: boolean;
   isAdmin: boolean;
-  onOpenAdminRegister: () => void;
+  onOpenAdminPortal: () => void;
 }
 
 export const UtilityToolbar: React.FC<UtilityToolbarProps> = ({
@@ -26,7 +26,7 @@ export const UtilityToolbar: React.FC<UtilityToolbarProps> = ({
   onOpenNotifications,
   isSignedIn,
   isAdmin,
-  onOpenAdminRegister,
+  onOpenAdminPortal,
 }) => {
   const t = getCopy(lang);
 
@@ -105,16 +105,16 @@ export const UtilityToolbar: React.FC<UtilityToolbarProps> = ({
           </div>
         </div>
 
-        {/* Right: Return Notifications Trigger & Admin Enrollment Link */}
+        {/* Right: Admin Portal shortcut (ONLY visible to Admins) & Return Notifications */}
         <div className="flex items-center gap-2.5">
-          {!isAdmin && (
+          {isAdmin && (
             <button
               type="button"
-              onClick={onOpenAdminRegister}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={onOpenAdminPortal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{t.portal.adminLoginLink}</span>
+              <span>{t.nav.admin}</span>
             </button>
           )}
 

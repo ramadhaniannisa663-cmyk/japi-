@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BellRing,
+  Camera,
   Check,
+  CheckCircle2,
   KeyRound,
   Lock,
   Plus,
   Trash2,
+  User as UserIcon,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
@@ -31,6 +34,7 @@ import {
 import { hashMasterKeyPBKDF2 } from '../lib/adminCrypto';
 import {
   AdminApplication,
+  AdminRecord,
   Book,
   BookCategory,
   Lang,
@@ -39,30 +43,80 @@ import {
   MembershipTier,
 } from '../types/library';
 import { CATEGORY_LABELS, getCopy } from '../i18n/translations';
+import { ProfileAvatar, resizeAvatarFile } from './ProfileAvatar';
 
 interface AdminPortalViewProps {
   lang: Lang;
   user: User | null;
   isAdmin: boolean;
+  member: Member | null;
+  adminRecord: AdminRecord | null;
   books: Book[];
   onRefreshBooks: () => Promise<void>;
   onSyncInitialCatalog: () => Promise<void>;
+  onUpdateProfile: (data: {
+    username: string;
+    fullName: string;
+    department: string;
+    phone: string;
+    institution: string;
+    preferredLang: Lang;
+    avatarUrl?: string;
+  }) => Promise<void>;
+  onSwitchToUserView: () => void;
+  onBackCatalog: () => void;
 }
 
 export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   lang,
   user,
   isAdmin,
+  member,
+  adminRecord,
   books,
   onRefreshBooks,
   onSyncInitialCatalog,
+  onUpdateProfile,
+  onSwitchToUserView,
+  onBackCatalog,
 }) => {
   const t = getCopy(lang);
-  const [tab, setTab] = useState<'overview' | 'books' | 'members' | 'loans' | 'approvals'>('overview');
+  const adminAvatarInputRef = useRef<HTMLInputElement>(null);
+  const [tab, setTab] = useState<
+    'overview' | 'books' | 'members' | 'loans' | 'approvals' | 'profile'
+  >('overview');
   const [members, setMembers] = useState<Member[]>([]);
   const [allLoans, setAllLoans] = useState<Loan[]>([]);
   const [applications, setApplications] = useState<AdminApplication[]>([]);
   const [loadingAdminData, setLoadingAdminData] = useState(false);
+
+  // Admin Profile Editor state (synced across Admin & User views)
+  const [profileFullName, setProfileFullName] = useState(
+    adminRecord?.fullName || member?.fullName || user?.displayName || ''
+  );
+  const [profileUsername, setProfileUsername] = useState(member?.username || '');
+  const [profileDept, setProfileDept] = useState(
+    adminRecord?.department || member?.institution || 'Kepala Perpustakaan'
+  );
+  const [profilePhone, setProfilePhone] = useState(member?.phone || '');
+  const [profileInst, setProfileInst] = useState(member?.institution || '');
+  const [profileLang, setProfileLang] = useState<Lang>(member?.preferredLang || lang);
+  const [profileAvatarUrl, setProfileAvatarUrl] = useState(
+    adminRecord?.avatarUrl || member?.avatarUrl || ''
+  );
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [savedProfile, setSavedProfile] = useState(false);
+  const [profileErr, setProfileErr] = useState('');
+
+  useEffect(() => {
+    setProfileFullName(adminRecord?.fullName || member?.fullName || user?.displayName || '');
+    setProfileUsername(member?.username || '');
+    setProfileDept(adminRecord?.department || member?.institution || 'Kepala Perpustakaan');
+    setProfilePhone(member?.phone || '');
+    setProfileInst(member?.institution || '');
+    setProfileLang(member?.preferredLang || lang);
+    setProfileAvatarUrl(adminRecord?.avatarUrl || member?.avatarUrl || '');
+  }, [adminRecord, member, user, lang]);
 
   // Master Key Management (first-run claim when env var unset)
   const [masterKeyStatus, setMasterKeyStatus] = useState<{
@@ -165,6 +219,13 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
             {t.adminPortal.accessDeniedDesc}
           </p>
+          <button
+            type="button"
+            onClick={onBackCatalog}
+            className="mt-2 px-5 py-2.5 text-xs font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] cursor-pointer"
+          >
+            {t.nav.catalog}
+          </button>
         </div>
       </div>
     );
@@ -445,26 +506,93 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const pendingApps = applications.filter((a) => a.status === 'pending_review');
   const totalCopies = books.reduce((s, b) => s + b.totalCopies, 0);
 
+  const adminDisplayName =
+    adminRecord?.fullName || member?.fullName || user.displayName || 'Admin';
+  const adminAvatar = adminRecord?.avatarUrl || member?.avatarUrl || '';
+
+  const handleAdminPhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProfileErr('');
+    setSavedProfile(false);
+    try {
+      const resized = await resizeAvatarFile(file, 160);
+      setProfileAvatarUrl(resized);
+    } catch (error) {
+      setProfileErr(error instanceof Error ? error.message : 'Failed to process image.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleSaveAdminProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileErr('');
+    setSavedProfile(false);
+    setSavingProfile(true);
+    try {
+      await onUpdateProfile({
+        username: profileUsername.trim(),
+        fullName: profileFullName.trim(),
+        department: profileDept.trim() || 'Kepala Perpustakaan',
+        phone: profilePhone.trim(),
+        institution: profileInst.trim(),
+        preferredLang: profileLang,
+        avatarUrl: profileAvatarUrl,
+      });
+      setSavedProfile(true);
+    } catch (error) {
+      setProfileErr(error instanceof Error ? error.message : 'Failed to update profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[var(--border-hairline)] pb-6">
-        <div>
-          <p className="text-xs font-mono-tabular uppercase tracking-wider text-[var(--text-muted)]">
-            {user.email}
-          </p>
-          <h1 className="font-display text-4xl font-semibold text-[var(--text-primary)] mt-1">
-            {t.adminPortal.title}
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)] mt-1">{t.adminPortal.subtitle}</p>
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 border-b border-[var(--border-hairline)] pb-6">
+        <div className="flex items-start sm:items-center gap-4">
+          <ProfileAvatar
+            name={adminDisplayName}
+            avatarUrl={adminAvatar}
+            size="lg"
+          />
+          <div>
+            <p className="text-xs font-mono-tabular uppercase tracking-wider text-[var(--text-muted)]">
+              {adminRecord?.role === 'super_admin' ? 'Super Admin' : 'Librarian Admin'}
+              {member?.username ? ` · @${member.username}` : ''}
+            </p>
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[var(--text-primary)] mt-0.5">
+              {t.adminPortal.title}
+            </h1>
+            <p className="text-sm text-[var(--text-secondary)] mt-1">{t.adminPortal.subtitle}</p>
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onSyncInitialCatalog}
-          className="px-4 py-2 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {t.catalog.syncCatalogBtn}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setTab('profile')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] whitespace-nowrap cursor-pointer"
+          >
+            <UserIcon className="w-3.5 h-3.5" />
+            <span>{t.adminPortal.tabs.profile}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSwitchToUserView}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] whitespace-nowrap cursor-pointer"
+          >
+            <span>{lang === 'id' ? 'Tampilan Pengguna' : 'User View'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSyncInitialCatalog}
+            className="px-4 py-2 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] whitespace-nowrap cursor-pointer"
+          >
+            {t.catalog.syncCatalogBtn}
+          </button>
+        </div>
       </div>
 
       {/* Admin Navigation Tabs */}
@@ -479,6 +607,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               id: 'approvals',
               label: `${t.adminPortal.tabs.approvals} (${pendingApps.length})`,
             },
+            { id: 'profile', label: t.adminPortal.tabs.profile },
           ] as const
         ).map((item) => (
           <button
@@ -839,6 +968,218 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* ADMIN PROFILE TAB (Synchronized with User Profile) */}
+      {tab === 'profile' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-5">
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[#081326] text-slate-100 p-7 space-y-6">
+              <div className="flex items-center gap-4">
+                <ProfileAvatar
+                  name={profileFullName || adminDisplayName}
+                  avatarUrl={profileAvatarUrl}
+                  size="lg"
+                  className="border-white/25"
+                />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-mono-tabular uppercase tracking-widest text-slate-400">
+                    {adminRecord?.role === 'super_admin' ? 'Super Admin' : 'Administrator'}
+                  </p>
+                  <h2 className="font-display text-2xl sm:text-3xl font-semibold mt-1 truncate">
+                    {profileFullName || adminDisplayName}
+                  </h2>
+                  {profileUsername && (
+                    <p className="font-mono-tabular text-xs text-slate-300 mt-0.5 truncate">
+                      @{profileUsername}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 pt-5 border-t border-white/15 text-xs">
+                <div>
+                  <p className="text-slate-400">
+                    {lang === 'id' ? 'Departemen' : 'Department'}
+                  </p>
+                  <p className="font-medium mt-1">{profileDept}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Clearance ID</p>
+                  <p className="font-mono-tabular text-xs mt-1 truncate">
+                    {adminRecord?.clearanceId || 'SUPER-ADMIN'}
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-300 leading-relaxed border-t border-white/15 pt-4">
+                {lang === 'id'
+                  ? 'Perubahan foto profil, nama, dan username di sini otomatis tersinkron ke tampilan Pengguna maupun tampilan Admin.'
+                  : 'Profile photo, name, and username updates sync automatically across both Admin and User views.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7">
+            <form
+              onSubmit={handleSaveAdminProfile}
+              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-8 space-y-6"
+            >
+              <h2 className="font-display text-2xl font-semibold">
+                {t.adminPortal.tabs.profile}
+              </h2>
+
+              {profileErr && (
+                <p className="text-xs text-red-600 dark:text-red-400 border border-red-500/30 bg-red-500/10 rounded px-3 py-2">
+                  {profileErr}
+                </p>
+              )}
+              {savedProfile && (
+                <p className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 bg-emerald-500/10 rounded px-3 py-2">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{t.memberPortal.savedSuccess}</span>
+                </p>
+              )}
+
+              {/* Avatar Uploader */}
+              <div className="flex flex-wrap items-center gap-4 pb-5 border-b border-[var(--border-hairline)]">
+                <ProfileAvatar
+                  name={profileFullName || adminDisplayName}
+                  avatarUrl={profileAvatarUrl}
+                  size="lg"
+                />
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-[var(--text-primary)]">
+                    {lang === 'id' ? 'Foto Profil Admin & Pengguna' : 'Admin & User Profile Photo'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={adminAvatarInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleAdminPhotoSelect}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => adminAvatarInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{lang === 'id' ? 'Ganti Foto' : 'Change Photo'}</span>
+                    </button>
+                    {profileAvatarUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setProfileAvatarUrl('')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--border-hairline)] text-red-600 dark:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'id' ? 'Hapus Foto' : 'Remove'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    {t.auth.username}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={32}
+                    pattern="^[a-zA-Z0-9_.-]+$"
+                    value={profileUsername}
+                    onChange={(e) => setProfileUsername(e.target.value.replace(/\s+/g, ''))}
+                    className="w-full px-3.5 py-2.5 text-sm font-mono-tabular rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    {t.auth.fullName}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={120}
+                    value={profileFullName}
+                    onChange={(e) => setProfileFullName(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    {t.adminRegister.departmentLabel}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={120}
+                    value={profileDept}
+                    onChange={(e) => setProfileDept(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    {t.auth.phone}
+                  </label>
+                  <input
+                    type="tel"
+                    maxLength={32}
+                    value={profilePhone}
+                    onChange={(e) => setProfilePhone(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    {t.auth.institution}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={profileInst}
+                    onChange={(e) => setProfileInst(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    {lang === 'id' ? 'Bahasa Pilihan' : 'Preferred Language'}
+                  </label>
+                  <select
+                    value={profileLang}
+                    onChange={(e) => setProfileLang(e.target.value as Lang)}
+                    className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                  >
+                    <option value="id">Bahasa Indonesia</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="px-5 py-2.5 text-xs font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
+              >
+                {savingProfile ? '...' : t.actions.save}
+              </button>
+            </form>
+          </div>
         </div>
       )}
 
