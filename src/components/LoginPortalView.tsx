@@ -19,7 +19,7 @@ import {
   User,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import { auth, BOOTSTRAP_SUPER_ADMIN_EMAIL, db } from '../lib/firebase';
 import { Lang, Member } from '../types/library';
 import { getCopy } from '../i18n/translations';
 
@@ -241,7 +241,19 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     setBusy(true);
     try {
       await onGoogleSignIn();
-      if (!redirectToAdmin) {
+      if (redirectToAdmin) {
+        const current = auth.currentUser;
+        if (current) {
+          const admSnap = await getDoc(doc(db, 'admins', current.uid));
+          const isBootstrap =
+            Boolean(current.emailVerified) &&
+            current.email === BOOTSTRAP_SUPER_ADMIN_EMAIL;
+          if (admSnap.exists() || isBootstrap) {
+            await onSuperAdminClaimed();
+            onGoAdminPortal();
+          }
+        }
+      } else {
         onGoCatalog();
       }
     } catch (err) {
@@ -289,11 +301,19 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
       const current = auth.currentUser;
       if (current) {
         const admSnap = await getDoc(doc(db, 'admins', current.uid));
-        if (admSnap.exists()) {
+        const isBootstrap =
+          Boolean(current.emailVerified) &&
+          current.email === BOOTSTRAP_SUPER_ADMIN_EMAIL;
+        if (admSnap.exists() || isBootstrap) {
           await onSuperAdminClaimed();
           onGoAdminPortal();
           return;
         }
+        setErrorMsg(
+          lang === 'id'
+            ? 'Akun ini belum memiliki izin Administrator. Buat akun Super Admin di tab "Buat Super Admin" atau ajukan Pendaftaran Admin 4 Lapis.'
+            : 'This account does not have Administrator privileges yet.'
+        );
       }
     } catch (err) {
       setErrorMsg(mapPortalAuthError(err, lang));
@@ -755,6 +775,18 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                 )}
               </div>
 
+              {!user && (
+                <div className="pt-5 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--text-muted)]">{t.portal.librarianPrompt}</span>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchMode('admin-login')}
+                    className="font-semibold text-[var(--text-primary)] hover:underline cursor-pointer"
+                  >
+                    {t.portal.adminLoginLink}
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             /* Admin Login Portal Mode */

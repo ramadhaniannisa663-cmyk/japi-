@@ -1099,13 +1099,13 @@ function LibraryApp() {
             >
               {t.nav.member}
             </button>
-            {isAdmin && (
+            {(isAdmin || !user) && (
               <button
                 type="button"
-                onClick={() => navigateView('admin')}
+                onClick={() => navigateView(isAdmin ? 'admin' : 'admin-login')}
                 className="hover:text-[var(--text-primary)] cursor-pointer"
               >
-                {t.nav.admin}
+                {isAdmin ? t.nav.admin : t.portal.adminLoginLink}
               </button>
             )}
           </div>
