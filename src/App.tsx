@@ -528,11 +528,6 @@ function LibraryApp() {
       updatedAt: serverTimestamp(),
     });
     localStorage.removeItem(`aksara_pending_profile_${cred.user.uid}`);
-    try {
-      await sendEmailVerification(cred.user);
-    } catch {
-      // Non-blocking: user can resend anytime from Member Profile
-    }
     await syncAuthenticatedUser(cred.user);
   };
 
@@ -897,11 +892,8 @@ function LibraryApp() {
           <MemberPortalView
             lang={lang}
             isSignedIn={Boolean(user)}
-            emailVerified={Boolean(user?.emailVerified)}
             member={member}
             onUpdateProfile={handleUpdateMemberProfile}
-            onResendVerification={handleResendVerification}
-            onRefreshVerification={handleRefreshVerification}
             onOpenAuth={() => navigateView('login')}
           />
         )}

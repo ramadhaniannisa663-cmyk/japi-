@@ -1,12 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, MailCheck } from 'lucide-react';
+import { CheckCircle2 } from 'lucide-react';
 import { Lang, Member } from '../types/library';
 import { getCopy } from '../i18n/translations';
 
 interface MemberPortalViewProps {
   lang: Lang;
   isSignedIn: boolean;
-  emailVerified: boolean;
   member: Member | null;
   onUpdateProfile: (data: {
     username: string;
@@ -15,23 +14,17 @@ interface MemberPortalViewProps {
     institution: string;
     preferredLang: Lang;
   }) => Promise<void>;
-  onResendVerification: () => Promise<void>;
-  onRefreshVerification: () => Promise<boolean>;
   onOpenAuth: () => void;
 }
 
 export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
   lang,
   isSignedIn,
-  emailVerified,
   member,
   onUpdateProfile,
-  onResendVerification,
-  onRefreshVerification,
   onOpenAuth,
 }) => {
   const t = getCopy(lang);
-  const [verifyNotice, setVerifyNotice] = useState('');
   const [username, setUsername] = useState(member?.username || '');
   const [fullName, setFullName] = useState(member?.fullName || '');
   const [phone, setPhone] = useState(member?.phone || '');
@@ -159,69 +152,6 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
                 </p>
               </div>
             </div>
-          </div>
-
-          <div className="mt-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5 space-y-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 font-medium text-[var(--text-primary)]">
-                <MailCheck className="w-4 h-4" />
-                <span>
-                  {lang === 'id' ? 'Status Verifikasi Email' : 'Email Verification Status'}
-                </span>
-              </span>
-              <span
-                className={`font-medium ${
-                  emailVerified
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-amber-700 dark:text-amber-400'
-                }`}
-              >
-                {emailVerified
-                  ? lang === 'id'
-                    ? 'Terverifikasi'
-                    : 'Verified'
-                  : lang === 'id'
-                  ? 'Belum Diverifikasi'
-                  : 'Pending Verification'}
-              </span>
-            </div>
-
-            {verifyNotice && (
-              <p className="text-[var(--text-secondary)]">{verifyNotice}</p>
-            )}
-
-            {!emailVerified && (
-              <div className="flex flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onResendVerification();
-                    setVerifyNotice(t.auth.verifyResent);
-                  }}
-                  className="px-3 py-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-elevated)] font-medium cursor-pointer"
-                >
-                  {t.auth.resendVerifyBtn}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await onRefreshVerification();
-                    setVerifyNotice(
-                      ok
-                        ? lang === 'id'
-                          ? 'Email berhasil diverifikasi.'
-                          : 'Email verified.'
-                        : lang === 'id'
-                        ? 'Belum terdeteksi terverifikasi. Periksa tautan di kotak masuk.'
-                        : 'Not verified yet. Please check your inbox link.'
-                    );
-                  }}
-                  className="px-3 py-1.5 rounded bg-[var(--accent-bg)] text-[var(--accent-fg)] font-medium cursor-pointer"
-                >
-                  {t.auth.iVerifiedBtn}
-                </button>
-              </div>
-            )}
           </div>
         </div>
 

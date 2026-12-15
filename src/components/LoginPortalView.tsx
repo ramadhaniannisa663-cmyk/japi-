@@ -6,7 +6,6 @@ import {
   Crown,
   Eye,
   EyeOff,
-  KeyRound,
   Lock,
   LogIn,
   Mail,
@@ -15,14 +14,12 @@ import {
 } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
-  sendEmailVerification,
   signInWithEmailAndPassword,
   updateProfile,
   User,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
-import { hashMasterKeyPBKDF2 } from '../lib/adminCrypto';
 import { Lang, Member } from '../types/library';
 import { getCopy } from '../i18n/translations';
 
@@ -49,6 +46,13 @@ interface LoginPortalViewProps {
   onSuperAdminClaimed: () => Promise<void>;
 }
 
+function resolveAuthIdentifier(usernameOrEmail: string): string {
+  const trimmed = usernameOrEmail.trim();
+  if (trimmed.includes('@')) return trimmed;
+  const cleanUser = trimmed.toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+  return `${cleanUser}@admin.aksara.local`;
+}
+
 function mapPortalAuthError(err: unknown, lang: Lang): string {
   const t = getCopy(lang);
   const msg = err instanceof Error ? err.message : String(err);
@@ -61,8 +65,8 @@ function mapPortalAuthError(err: unknown, lang: Lang): string {
   }
   if (msg.includes('auth/email-already-in-use')) {
     return lang === 'id'
-      ? 'Email tersebut sudah terdaftar. Silakan masuk dengan kata sandi akun tersebut.'
-      : 'This email is already registered. Please sign in with its password.';
+      ? 'Username atau email tersebut sudah terdaftar. Gunakan tab Masuk atau pilih username lain.'
+      : 'This username or email is already registered. Please sign in or choose another username.';
   }
   if (
     msg.includes('auth/invalid-credential') ||
@@ -70,8 +74,8 @@ function mapPortalAuthError(err: unknown, lang: Lang): string {
     msg.includes('auth/user-not-found')
   ) {
     return lang === 'id'
-      ? 'Email atau kata sandi tidak sesuai.'
-      : 'Invalid email or password.';
+      ? 'Username/email atau kata sandi tidak sesuai. Jika Super Admin belum pernah dibuat, klik tab "Buat Super Admin".'
+      : 'Invalid username/email or password. If Super Admin has not been created yet, open the "Create Super Admin" tab.';
   }
   if (msg.includes('auth/weak-password')) {
     return lang === 'id'
@@ -110,7 +114,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   );
 
   // Member Sign In
-  const [loginEmail, setLoginEmail] = useState('');
+  const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
 
@@ -122,20 +126,19 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showRegPw, setShowRegPw] = useState(false);
 
-  // Admin Sign In
-  const [adminEmail, setAdminEmail] = useState('');
+  // Admin Sign In (Username or Email)
+  const [adminIdentifier, setAdminIdentifier] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPw, setShowAdminPw] = useState(false);
 
-  // One-time Super Admin Bootstrap ('japi')
+  // One-time Super Admin Setup (Username + Password, NO email verification)
   const [superAdminClaimed, setSuperAdminClaimed] = useState<boolean | null>(null);
   const [claimedOwnerName, setClaimedOwnerName] = useState<string>('');
-  const [japiName, setJapiName] = useState('japi');
-  const [japiDept, setJapiDept] = useState('Kepala Perpustakaan');
-  const [japiEmail, setJapiEmail] = useState('');
-  const [japiPassword, setJapiPassword] = useState('');
-  const [showJapiPw, setShowJapiPw] = useState(false);
-  const [japiMasterKey, setJapiMasterKey] = useState('');
+  const [superUsername, setSuperUsername] = useState('pustakawan');
+  const [superDept, setSuperDept] = useState('Kepala Perpustakaan');
+  const [superPassword, setSuperPassword] = useState('');
+  const [superConfirmPassword, setSuperConfirmPassword] = useState('');
+  const [showSuperPw, setShowSuperPw] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -175,7 +178,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     setInfoMsg('');
     setBusy(true);
     try {
-      await onEmailSignIn(loginEmail.trim(), loginPassword);
+      await onEmailSignIn(resolveAuthIdentifier(loginIdentifier), loginPassword);
       onGoCatalog();
     } catch (err) {
       setErrorMsg(mapPortalAuthError(err, lang));
@@ -255,8 +258,8 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     if (!target || !target.includes('@')) {
       setErrorMsg(
         lang === 'id'
-          ? 'Masukkan alamat email Anda terlebih dahulu untuk mengirim tautan reset kata sandi.'
-          : 'Please enter your email address first to send a password reset link.'
+          ? 'Fitur reset hanya tersedia untuk login menggunakan alamat email terdaftar.'
+          : 'Password reset is available for registered email addresses.'
       );
       return;
     }
@@ -265,8 +268,8 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
       await onPasswordReset(target);
       setInfoMsg(
         lang === 'id'
-          ? `Tautan atur ulang kata sandi telah dikirim ke ${target}. Periksa kotak masuk atau folder spam Anda.`
-          : `Password reset link sent to ${target}. Check your inbox or spam folder.`
+          ? `Tautan atur ulang kata sandi telah dikirim ke ${target}.`
+          : `Password reset link sent to ${target}.`
       );
     } catch (err) {
       setErrorMsg(mapPortalAuthError(err, lang));
@@ -275,13 +278,14 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     }
   };
 
-  const handleAdminEmailSignIn = async (e: React.FormEvent) => {
+  const handleAdminSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setInfoMsg('');
     setBusy(true);
     try {
-      await onEmailSignIn(adminEmail.trim(), adminPassword);
+      const targetEmail = resolveAuthIdentifier(adminIdentifier);
+      await onEmailSignIn(targetEmail, adminPassword);
       const current = auth.currentUser;
       if (current) {
         const admSnap = await getDoc(doc(db, 'admins', current.uid));
@@ -298,66 +302,61 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
     }
   };
 
-  const handleActivateJapiSuperAdmin = async (e: React.FormEvent) => {
+  const handleActivateSuperAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setInfoMsg('');
 
-    const cleanName = japiName.trim() || 'japi';
-    const cleanDept = japiDept.trim() || 'Kepala Perpustakaan';
-    const cleanMaster = japiMasterKey.trim();
+    const cleanUser = superUsername.trim().toLowerCase();
+    const cleanDept = superDept.trim() || 'Kepala Perpustakaan';
 
-    if (cleanName.length < 2) {
-      setErrorMsg(
-        lang === 'id'
-          ? 'Nama Super Admin minimal 2 karakter.'
-          : 'Super Admin name must be at least 2 characters.'
-      );
+    if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(cleanUser)) {
+      setErrorMsg(t.auth.usernameHint);
       return;
     }
-    if (cleanMaster.length < 12) {
-      setErrorMsg(
-        lang === 'id'
-          ? 'Kunci Master Pendaftaran Admin minimal 12 karakter.'
-          : 'Master key must be at least 12 characters.'
-      );
-      return;
+
+    if (!user) {
+      if (superPassword.length < 6) {
+        setErrorMsg(
+          lang === 'id'
+            ? 'Kata sandi minimal 6 karakter.'
+            : 'Password must be at least 6 characters.'
+        );
+        return;
+      }
+      if (superPassword !== superConfirmPassword) {
+        setErrorMsg(t.auth.passwordMismatch);
+        return;
+      }
     }
 
     setBusy(true);
     try {
       let activeUser = auth.currentUser;
 
-      // If signed out, create account (or sign in if already registered with matching password)
       if (!activeUser) {
-        const cleanEmail = japiEmail.trim();
-        if (!cleanEmail || !cleanEmail.includes('@')) {
-          throw new Error(
-            lang === 'id' ? 'Masukkan alamat email yang valid.' : 'Enter a valid email address.'
-          );
-        }
-        if (japiPassword.length < 6) {
-          throw new Error(
-            lang === 'id'
-              ? 'Kata sandi akun minimal 6 karakter.'
-              : 'Account password must be at least 6 characters.'
-          );
-        }
-
+        const internalEmail = resolveAuthIdentifier(cleanUser);
         try {
-          const cred = await createUserWithEmailAndPassword(auth, cleanEmail, japiPassword);
-          await updateProfile(cred.user, { displayName: cleanName });
+          const cred = await createUserWithEmailAndPassword(auth, internalEmail, superPassword);
+          await updateProfile(cred.user, { displayName: cleanUser });
           activeUser = cred.user;
-          try {
-            await sendEmailVerification(cred.user);
-          } catch {
-            // Non-blocking
-          }
         } catch (createErr) {
           const msg = createErr instanceof Error ? createErr.message : String(createErr);
           if (msg.includes('auth/email-already-in-use')) {
-            const signedCred = await signInWithEmailAndPassword(auth, cleanEmail, japiPassword);
-            activeUser = signedCred.user;
+            try {
+              const signedCred = await signInWithEmailAndPassword(
+                auth,
+                internalEmail,
+                superPassword
+              );
+              activeUser = signedCred.user;
+            } catch {
+              throw new Error(
+                lang === 'id'
+                  ? `Username "${cleanUser}" sudah pernah dibuat sebelumnya dengan kata sandi berbeda. Masuk lewat tab Masuk Admin atau gunakan username lain (mis. pustakawan2).`
+                  : `Username "${cleanUser}" already exists with a different password.`
+              );
+            }
           } else {
             throw createErr;
           }
@@ -380,25 +379,24 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
         setClaimedOwnerName(existingData.adminName || 'Super Admin');
         throw new Error(
           lang === 'id'
-            ? `Akun Super Admin sudah diklaim sebelumnya (${existingData.adminName || 'Super Admin'}). Silakan masuk lewat tab Masuk Admin atau daftar melalui Verifikasi 4 Lapis.`
+            ? `Akun Super Admin sudah diklaim sebelumnya (${existingData.adminName || 'Super Admin'}). Masuk lewat tab Masuk Admin.`
             : `Super Admin was already claimed by ${existingData.adminName || 'Super Admin'}.`
         );
       }
 
-      const hashed = await hashMasterKeyPBKDF2(cleanMaster);
       const batch = writeBatch(db);
 
       batch.set(doc(db, 'system', 'superAdminLock'), {
         uid: activeUser.uid,
-        adminName: cleanName,
+        adminName: cleanUser,
         claimed: true,
         createdAt: serverTimestamp(),
       });
 
       batch.set(doc(db, 'admins', activeUser.uid), {
         uid: activeUser.uid,
-        email: activeUser.email || '',
-        fullName: cleanName,
+        email: activeUser.email || resolveAuthIdentifier(cleanUser),
+        fullName: cleanUser,
         role: 'super_admin',
         department: cleanDept,
         approvedBy: activeUser.uid,
@@ -406,30 +404,16 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
         createdAt: serverTimestamp(),
       });
 
-      batch.set(doc(db, 'system', 'adminEnrollmentConfig'), {
-        keyHash: hashed.keyHash,
-        salt: hashed.salt,
-        iterations: hashed.iterations,
-        updatedBy: activeUser.uid,
-        updatedAt: serverTimestamp(),
-      });
-
-      // Ensure member card also exists so Super Admin can borrow/view member features seamlessly
       const memberSnap = await getDoc(doc(db, 'members', activeUser.uid));
       if (!memberSnap.exists()) {
-        const cleanUsername =
-          cleanName
-            .toLowerCase()
-            .replace(/[^a-z0-9_.-]/g, '')
-            .slice(0, 24) || 'japi';
         batch.set(doc(db, 'members', activeUser.uid), {
           uid: activeUser.uid,
-          username: cleanUsername.length >= 3 ? cleanUsername : `${cleanUsername}_adm`,
+          username: cleanUser,
           memberCode: `AX-${new Date().getFullYear()}-${String(
             Math.floor(1000 + Math.random() * 9000)
           )}`,
-          fullName: cleanName,
-          email: activeUser.email || '',
+          fullName: cleanUser,
+          email: activeUser.email || resolveAuthIdentifier(cleanUser),
           phone: '',
           institution: cleanDept,
           membershipTier: 'standard',
@@ -443,21 +427,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
       }
 
       await batch.commit();
-
-      try {
-        const token = await activeUser.getIdToken();
-        await fetch('/api/admin/enrollment/set-master-key', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ masterKey: cleanMaster }),
-        });
-      } catch {
-        // Optional on static hosting
-      }
-
       await onSuperAdminClaimed();
       onGoAdminPortal();
     } catch (err) {
@@ -468,11 +437,11 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 lg:py-16">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
         {/* Left Editorial Context Column */}
         <aside className="lg:col-span-5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-8 sm:p-10 flex flex-col justify-between gap-10">
-          <div className="space-y-5">
+          <div className="space-y-4">
             <h1 className="font-display text-4xl sm:text-5xl font-semibold leading-[1.08] tracking-tight text-[var(--text-primary)]">
               {mode === 'login' ? t.portal.memberHeroTitle : t.portal.adminHeroTitle}
             </h1>
@@ -489,7 +458,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                   <span>{t.portal.memberNote1}</span>
                 </div>
                 <div className="flex items-start gap-2.5">
-                  <Mail className="w-4 h-4 shrink-0 text-[var(--text-primary)] mt-0.5" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-[var(--text-primary)] mt-0.5" />
                   <span>{t.portal.memberNote2}</span>
                 </div>
               </>
@@ -513,7 +482,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
           {mode === 'login' ? (
             <>
               <div className="space-y-6">
-                {/* Segmented Tab Bar: Masuk Anggota | Daftar Anggota Baru */}
                 <div className="inline-flex p-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]">
                   <button
                     type="button"
@@ -561,7 +529,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                         {member?.fullName || user.displayName || user.email}
                       </p>
                       <p className="text-xs font-mono-tabular text-[var(--text-secondary)]">
-                        {user.email}
+                        {member?.username ? `@${member.username}` : user.email}
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-3">
@@ -607,10 +575,10 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                           {t.auth.email}
                         </label>
                         <input
-                          type="email"
+                          type="text"
                           required
-                          value={loginEmail}
-                          onChange={(e) => setLoginEmail(e.target.value)}
+                          value={loginIdentifier}
+                          onChange={(e) => setLoginIdentifier(e.target.value)}
                           placeholder="nama@email.com"
                           className="w-full px-4 py-3 text-sm rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                         />
@@ -624,7 +592,7 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => handleForgotPassword(loginEmail)}
+                            onClick={() => handleForgotPassword(loginIdentifier)}
                             className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer"
                           >
                             {t.portal.forgotPassword}
@@ -787,7 +755,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                 )}
               </div>
 
-              {/* Bottom Admin Portal Switch Footer (matches screenshot!) */}
               <div className="border-t border-[var(--border-hairline)] pt-5 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <span className="text-[var(--text-secondary)]">{t.portal.librarianPrompt}</span>
                 <button
@@ -880,11 +847,11 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                         <div className="space-y-1">
                           <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                             {lang === 'id'
-                              ? 'Akses Administrator Terverifikasi'
-                              : 'Administrator Access Verified'}
+                              ? 'Akses Administrator Aktif'
+                              : 'Administrator Access Active'}
                           </p>
                           <p className="font-mono-tabular text-xs text-[var(--text-secondary)]">
-                            {user.email}
+                            {member?.username ? `@${member.username}` : user.email}
                           </p>
                         </div>
                         <button
@@ -908,11 +875,11 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                           <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
                             {superAdminClaimed === false
                               ? lang === 'id'
-                                ? 'Akun ini belum menjadi admin, dan belum ada Super Admin yang diaktifkan. Anda dapat langsung mengaktifkan akun ini sebagai Super Admin (japi).'
-                                : 'No Super Admin is active yet. You can activate this account as Super Admin (japi) now.'
+                                ? 'Akun ini belum menjadi admin, dan belum ada Super Admin yang dibuat. Buka tab "Buat Super Admin" untuk mengaktifkan akun ini atau membuat username pustakawan.'
+                                : 'No Super Admin exists yet. Open "Create Super Admin" to activate access.'
                               : lang === 'id'
-                              ? 'Akun ini belum terdaftar di direktori admin. Masuk dengan akun admin terdaftar atau ajukan pendaftaran lewat Verifikasi 4 Lapis.'
-                              : 'This account is not in the admin directory. Sign in with another admin account or apply via 4-Layer Verification.'}
+                              ? 'Akun ini bukan akun admin. Keluar dan masuk dengan username/email admin terdaftar, atau ajukan pendaftaran 4 lapis.'
+                              : 'This account is not an administrator. Sign out and log in with an admin account or apply via 4-Layer Verification.'}
                           </p>
                         </div>
 
@@ -946,17 +913,19 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                       </div>
                     ) : (
                       <>
-                        <form onSubmit={handleAdminEmailSignIn} className="space-y-4">
+                        <form onSubmit={handleAdminSignIn} className="space-y-4">
                           <div>
                             <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
-                              {lang === 'id' ? 'Email Administrator' : 'Administrator Email'}
+                              {lang === 'id'
+                                ? 'Username atau Email Admin'
+                                : 'Admin Username or Email'}
                             </label>
                             <input
-                              type="email"
+                              type="text"
                               required
-                              value={adminEmail}
-                              onChange={(e) => setAdminEmail(e.target.value)}
-                              placeholder="admin@perpustakaan.id"
+                              value={adminIdentifier}
+                              onChange={(e) => setAdminIdentifier(e.target.value)}
+                              placeholder="pustakawan"
                               className="w-full px-4 py-3 text-sm rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                             />
                           </div>
@@ -966,14 +935,16 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                               <label className="block text-xs font-medium text-[var(--text-secondary)]">
                                 {lang === 'id' ? 'Kata Sandi' : 'Password'}
                               </label>
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => handleForgotPassword(adminEmail)}
-                                className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer"
-                              >
-                                {t.portal.forgotPassword}
-                              </button>
+                              {adminIdentifier.includes('@') && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleForgotPassword(adminIdentifier)}
+                                  className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer"
+                                >
+                                  {t.portal.forgotPassword}
+                                </button>
+                              )}
                             </div>
                             <div className="relative flex items-center">
                               <input
@@ -1012,6 +983,21 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                           </button>
                         </form>
 
+                        <div className="p-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-[var(--text-secondary)]">
+                            {lang === 'id'
+                              ? 'Belum membuat akun Super Admin?'
+                              : 'Haven’t created Super Admin yet?'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setAdminTab('super-bootstrap')}
+                            className="font-semibold text-[var(--text-primary)] underline cursor-pointer"
+                          >
+                            {t.portal.tabSuperAdminJapi}
+                          </button>
+                        </div>
+
                         <div className="flex items-center gap-3 text-xs text-[var(--text-muted)]">
                           <div className="h-px flex-1 bg-[var(--border-hairline)]" />
                           <span>{t.portal.orContinueWith}</span>
@@ -1027,21 +1013,6 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                           <GoogleMark />
                           <span>{t.portal.continueGoogle}</span>
                         </button>
-
-                        <div className="p-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="text-[var(--text-secondary)]">
-                            {lang === 'id'
-                              ? 'Belum punya akun Super Admin pertama?'
-                              : 'Need to set up the first Super Admin?'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setAdminTab('super-bootstrap')}
-                            className="font-semibold text-[var(--text-primary)] underline cursor-pointer"
-                          >
-                            {t.portal.tabSuperAdminJapi}
-                          </button>
-                        </div>
                       </>
                     )}
                   </div>
@@ -1052,13 +1023,13 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                     <div>
                       <h2 className="font-display text-3xl font-semibold">
                         {lang === 'id'
-                          ? 'Aktivasi Akun Super Admin (japi)'
-                          : 'Activate Super Admin Account (japi)'}
+                          ? 'Buat Akun Super Admin Pertama'
+                          : 'Create Primary Super Admin Account'}
                       </h2>
                       <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
                         {lang === 'id'
-                          ? 'Gunakan formulir satu kali ini untuk membuat atau mengklaim akun Super Admin utama. Setelah diaktifkan, klaim awal akan terkunci secara permanen.'
-                          : 'Use this one-time setup to create or claim the primary Super Admin account. Once activated, initial bootstrap locks permanently.'}
+                          ? 'Buat akun Super Admin menggunakan username dan kata sandi tanpa perlu email atau verifikasi email. Aktivasi ini hanya berlaku satu kali.'
+                          : 'Create the primary Super Admin using a username and password with no email verification required. This one-time setup locks once claimed.'}
                       </p>
                     </div>
 
@@ -1066,63 +1037,63 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                       <div className="p-5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] space-y-3 text-xs">
                         <p className="font-semibold text-[var(--text-primary)]">
                           {lang === 'id'
-                            ? `Super Admin telah diklaim (${claimedOwnerName})`
-                            : `Super Admin already claimed (${claimedOwnerName})`}
+                            ? `Super Admin telah aktif (${claimedOwnerName})`
+                            : `Super Admin is already active (${claimedOwnerName})`}
                         </p>
                         <p className="text-[var(--text-secondary)] leading-relaxed">
                           {lang === 'id'
-                            ? 'Untuk alasan keamanan, aktivasi Super Admin awal sudah terkunci. Masuk dengan akun admin di tab Masuk Admin atau daftar lewat Verifikasi 4 Lapis.'
-                            : 'Initial Super Admin bootstrap is permanently locked. Please sign in or apply via 4-Layer Verification.'}
+                            ? 'Silakan masuk lewat tab Masuk Admin menggunakan username dan kata sandi yang sudah dibuat.'
+                            : 'Please sign in via the Admin Sign In tab using your username and password.'}
                         </p>
-                        <div className="flex flex-wrap gap-2.5 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => setAdminTab('admin-signin')}
-                            className="px-4 py-2 text-xs font-medium rounded-lg bg-[var(--accent-bg)] text-[var(--accent-fg)] cursor-pointer"
-                          >
-                            {t.portal.tabAdminSignIn}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={onGoAdminRegister}
-                            className="px-4 py-2 text-xs font-medium rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] cursor-pointer"
-                          >
-                            {t.portal.tabAdminVerify4Layer}
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAdminTab('admin-signin')}
+                          className="px-4 py-2 text-xs font-medium rounded-lg bg-[var(--accent-bg)] text-[var(--accent-fg)] cursor-pointer"
+                        >
+                          {t.portal.tabAdminSignIn}
+                        </button>
                       </div>
                     ) : (
-                      <form onSubmit={handleActivateJapiSuperAdmin} className="space-y-3.5">
+                      <form onSubmit={handleActivateSuperAdmin} className="space-y-4">
                         {user && (
-                          <div className="p-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex items-center justify-between gap-2 text-xs">
-                            <span className="font-mono-tabular truncate">{user.email}</span>
+                          <div className="p-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-[var(--text-secondary)]">
+                              {lang === 'id' ? 'Akun aktif:' : 'Active account:'}{' '}
+                              <span className="font-mono-tabular text-[var(--text-primary)]">
+                                {user.email}
+                              </span>
+                            </span>
                             <button
                               type="button"
                               onClick={onSignOut}
-                              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] underline shrink-0 cursor-pointer"
+                              className="text-[var(--text-primary)] underline cursor-pointer"
                             >
-                              {t.auth.useAnotherAccount}
+                              {lang === 'id'
+                                ? 'Keluar & Buat Username Baru'
+                                : 'Sign Out & Create New Username'}
                             </button>
                           </div>
                         )}
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                           <div>
-                            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                              {lang === 'id' ? 'Nama Super Admin' : 'Super Admin Name'}
+                            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
+                              {lang === 'id' ? 'Username Super Admin' : 'Super Admin Username'}
                             </label>
                             <input
                               type="text"
                               required
-                              minLength={2}
-                              maxLength={64}
-                              value={japiName}
-                              onChange={(e) => setJapiName(e.target.value)}
+                              minLength={3}
+                              maxLength={32}
+                              pattern="^[a-zA-Z0-9_.-]+$"
+                              value={superUsername}
+                              onChange={(e) => setSuperUsername(e.target.value.replace(/\s+/g, ''))}
+                              placeholder="pustakawan"
                               className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                             />
                           </div>
                           <div>
-                            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
                               {t.adminRegister.departmentLabel}
                             </label>
                             <input
@@ -1130,8 +1101,8 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                               required
                               minLength={2}
                               maxLength={120}
-                              value={japiDept}
-                              onChange={(e) => setJapiDept(e.target.value)}
+                              value={superDept}
+                              onChange={(e) => setSuperDept(e.target.value)}
                               className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                             />
                           </div>
@@ -1140,44 +1111,30 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                         {!user && (
                           <>
                             <div>
-                              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                                {lang === 'id' ? 'Email Akun Super Admin' : 'Super Admin Email'}
-                              </label>
-                              <input
-                                type="email"
-                                required
-                                value={japiEmail}
-                                onChange={(e) => setJapiEmail(e.target.value)}
-                                placeholder="japi@email.com"
-                                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
                                 {t.auth.password}
                               </label>
                               <div className="relative flex items-center">
                                 <input
-                                  type={showJapiPw ? 'text' : 'password'}
+                                  type={showSuperPw ? 'text' : 'password'}
                                   required
                                   minLength={6}
-                                  value={japiPassword}
-                                  onChange={(e) => setJapiPassword(e.target.value)}
+                                  value={superPassword}
+                                  onChange={(e) => setSuperPassword(e.target.value)}
                                   placeholder={
                                     lang === 'id'
-                                      ? 'Minimal 6 karakter'
-                                      : 'Minimum 6 characters'
+                                      ? 'Masukkan kata sandi (min. 6 karakter)'
+                                      : 'Enter password (min. 6 characters)'
                                   }
                                   className="w-full pl-3.5 pr-10 py-2.5 text-sm rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                                 />
                                 <button
                                   type="button"
-                                  onClick={() => setShowJapiPw((p) => !p)}
+                                  onClick={() => setShowSuperPw((p) => !p)}
                                   aria-label="Toggle password visibility"
                                   className="absolute right-3 p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                                 >
-                                  {showJapiPw ? (
+                                  {showSuperPw ? (
                                     <EyeOff className="w-4 h-4" />
                                   ) : (
                                     <Eye className="w-4 h-4" />
@@ -1185,34 +1142,27 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                                 </button>
                               </div>
                             </div>
+
+                            <div>
+                              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
+                                {t.auth.confirmPassword}
+                              </label>
+                              <input
+                                type={showSuperPw ? 'text' : 'password'}
+                                required
+                                minLength={6}
+                                value={superConfirmPassword}
+                                onChange={(e) => setSuperConfirmPassword(e.target.value)}
+                                placeholder={
+                                  lang === 'id'
+                                    ? 'Ulangi kata sandi'
+                                    : 'Confirm your password'
+                                }
+                                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                              />
+                            </div>
                           </>
                         )}
-
-                        <div>
-                          <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                            {lang === 'id'
-                              ? 'Kunci Master Pendaftaran Admin (min. 12 karakter)'
-                              : 'Admin Enrollment Master Key (min. 12 chars)'}
-                          </label>
-                          <div className="relative flex items-center">
-                            <KeyRound className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 pointer-events-none" />
-                            <input
-                              type="password"
-                              required
-                              minLength={12}
-                              maxLength={128}
-                              value={japiMasterKey}
-                              onChange={(e) => setJapiMasterKey(e.target.value)}
-                              placeholder="min. 12 karakter rahasia..."
-                              className="w-full pl-10 pr-4 py-2.5 text-sm rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                            />
-                          </div>
-                          <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                            {lang === 'id'
-                              ? 'Simpan kunci ini untuk menyaring pendaftar pustakawan baru di Portal Daftar Admin.'
-                              : 'Keep this key private for verifying future librarian applicants.'}
-                          </p>
-                        </div>
 
                         <button
                           type="submit"
@@ -1224,8 +1174,8 @@ export const LoginPortalView: React.FC<LoginPortalViewProps> = ({
                             {busy
                               ? '...'
                               : lang === 'id'
-                              ? `Aktifkan & Masuk Super Admin (${japiName.trim() || 'japi'})`
-                              : `Activate & Enter Super Admin (${japiName.trim() || 'japi'})`}
+                              ? `Buat & Masuk Super Admin (${superUsername.trim() || 'pustakawan'})`
+                              : `Create & Enter Super Admin (${superUsername.trim() || 'pustakawan'})`}
                           </span>
                         </button>
                       </form>
