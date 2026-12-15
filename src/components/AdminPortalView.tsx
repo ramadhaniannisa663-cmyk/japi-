@@ -622,7 +622,14 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 members.map((m) => (
                   <tr key={m.uid} className="hover:bg-[var(--bg-elevated)]/60">
                     <td className="py-3 px-4 font-mono-tabular">{m.memberCode}</td>
-                    <td className="py-3 px-4 font-medium text-[var(--text-primary)]">{m.fullName}</td>
+                    <td className="py-3 px-4 font-medium text-[var(--text-primary)]">
+                      <div>{m.fullName}</div>
+                      {m.username && (
+                        <div className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                          @{m.username}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-3 px-4 text-[var(--text-secondary)]">{m.email}</td>
                     <td className="py-3 px-4">
                       <select

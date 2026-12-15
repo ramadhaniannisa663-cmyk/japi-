@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  User,
+} from 'firebase/auth';
 import {
   collection,
   doc,
@@ -55,6 +64,7 @@ function LibraryApp() {
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [member, setMember] = useState<Member | null>(null);
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
   const [needsProfileCompletion, setNeedsProfileCompletion] = useState(false);
 
   const [books, setBooks] = useState<Book[]>([]);
@@ -178,21 +188,35 @@ function LibraryApp() {
   }, []);
 
   // Auth Readiness Gate
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (currentUser) => {
+  const syncAuthenticatedUser = useCallback(
+    async (currentUser: User | null) => {
       setUser(currentUser);
       if (!currentUser) {
         setIsAdmin(false);
         setMember(null);
         setLoans([]);
         setNotifications([]);
+        setNeedsEmailVerification(false);
         setNeedsProfileCompletion(false);
         setAuthReady(true);
         return;
       }
 
+      if (!currentUser.emailVerified) {
+        setIsAdmin(false);
+        setMember(null);
+        setLoans([]);
+        setNotifications([]);
+        setNeedsEmailVerification(true);
+        setNeedsProfileCompletion(false);
+        setAuthModalOpen(true);
+        setAuthReady(true);
+        return;
+      }
+
+      setNeedsEmailVerification(false);
+
       try {
-        // Check admin status
         let adminFlag =
           Boolean(currentUser.emailVerified) &&
           currentUser.email === BOOTSTRAP_SUPER_ADMIN_EMAIL;
@@ -203,14 +227,57 @@ function LibraryApp() {
         }
         setIsAdmin(adminFlag);
 
-        // Check member profile
         const memberSnap = await getDoc(doc(db, 'members', currentUser.uid));
         if (memberSnap.exists()) {
           const memData = memberSnap.data() as Member;
           setMember(memData);
           setNeedsProfileCompletion(false);
+          setAuthModalOpen(false);
           await loadMemberLoans(currentUser.uid);
         } else {
+          // Check if pending profile was saved during Email/Username registration
+          const pendingKey = `aksara_pending_profile_${currentUser.uid}`;
+          const pendingRaw = localStorage.getItem(pendingKey);
+          if (pendingRaw) {
+            try {
+              const pending = JSON.parse(pendingRaw) as {
+                username: string;
+                fullName: string;
+                phone: string;
+                institution: string;
+              };
+              const memberCode = `AX-${new Date().getFullYear()}-${String(
+                Math.floor(1000 + Math.random() * 9000)
+              )}`;
+              await setDoc(doc(db, 'members', currentUser.uid), {
+                uid: currentUser.uid,
+                username: pending.username,
+                memberCode,
+                fullName: pending.fullName,
+                email: currentUser.email || '',
+                phone: pending.phone || '',
+                institution: pending.institution || '',
+                membershipTier: 'standard',
+                status: 'active',
+                preferredLang: lang,
+                activeLoansCount: 0,
+                totalBorrowedCount: 0,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              localStorage.removeItem(pendingKey);
+              const createdSnap = await getDoc(doc(db, 'members', currentUser.uid));
+              if (createdSnap.exists()) {
+                setMember(createdSnap.data() as Member);
+                setNeedsProfileCompletion(false);
+                setAuthModalOpen(false);
+                await loadMemberLoans(currentUser.uid);
+                return;
+              }
+            } catch {
+              // fall through to manual completion form
+            }
+          }
           setMember(null);
           setNeedsProfileCompletion(true);
           setAuthModalOpen(true);
@@ -220,9 +287,16 @@ function LibraryApp() {
       } finally {
         setAuthReady(true);
       }
+    },
+    [lang, loadMemberLoans]
+  );
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      syncAuthenticatedUser(currentUser);
     });
     return unsub;
-  }, [loadMemberLoans]);
+  }, [syncAuthenticatedUser]);
 
   // Live Notifications Listener (gated on authReady + uid)
   const uid = user?.uid;
@@ -344,12 +418,56 @@ function LibraryApp() {
     await signInWithPopup(auth, googleProvider);
   };
 
+  const handleEmailSignIn = async (email: string, password: string) => {
+    await signInWithEmailAndPassword(auth, email, password);
+  };
+
+  const handleEmailRegister = async (data: {
+    username: string;
+    fullName: string;
+    email: string;
+    password: string;
+    phone: string;
+    institution: string;
+  }) => {
+    const cred = await createUserWithEmailAndPassword(auth, data.email, data.password);
+    await updateProfile(cred.user, { displayName: data.fullName });
+    localStorage.setItem(
+      `aksara_pending_profile_${cred.user.uid}`,
+      JSON.stringify({
+        username: data.username,
+        fullName: data.fullName,
+        phone: data.phone,
+        institution: data.institution,
+      })
+    );
+    await sendEmailVerification(cred.user);
+    setNeedsEmailVerification(true);
+  };
+
+  const handleRefreshVerification = async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    if (auth.currentUser.emailVerified) {
+      await syncAuthenticatedUser(auth.currentUser);
+      return true;
+    }
+    return false;
+  };
+
+  const handleResendVerification = async () => {
+    if (!auth.currentUser) return;
+    await sendEmailVerification(auth.currentUser);
+  };
+
   const handleSignOut = async () => {
     await signOut(auth);
     setActiveView('catalog');
   };
 
   const handleCompleteMemberProfile = async (data: {
+    username: string;
     fullName: string;
     phone: string;
     institution: string;
@@ -360,6 +478,7 @@ function LibraryApp() {
     )}`;
     const docData = {
       uid: user.uid,
+      username: data.username,
       memberCode,
       fullName: data.fullName,
       email: user.email || '',
@@ -387,6 +506,7 @@ function LibraryApp() {
   };
 
   const handleUpdateMemberProfile = async (data: {
+    username: string;
     fullName: string;
     phone: string;
     institution: string;
@@ -395,6 +515,7 @@ function LibraryApp() {
     if (!user) return;
     try {
       await updateDoc(doc(db, 'members', user.uid), {
+        username: data.username,
         fullName: data.fullName,
         phone: data.phone,
         institution: data.institution,
@@ -739,12 +860,18 @@ function LibraryApp() {
       <AuthModal
         open={authModalOpen}
         lang={lang}
+        needsEmailVerification={needsEmailVerification}
         needsProfileCompletion={needsProfileCompletion}
         defaultFullName={user?.displayName || ''}
         defaultEmail={user?.email || ''}
         onClose={() => setAuthModalOpen(false)}
         onGoogleSignIn={handleGoogleSignIn}
+        onEmailSignIn={handleEmailSignIn}
+        onEmailRegister={handleEmailRegister}
+        onRefreshVerification={handleRefreshVerification}
+        onResendVerification={handleResendVerification}
         onCompleteMemberProfile={handleCompleteMemberProfile}
+        onSwitchAccount={handleSignOut}
         onGoAdminRegister={() => setActiveView('admin-register')}
       />
     </div>

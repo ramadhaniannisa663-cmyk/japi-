@@ -40,6 +40,7 @@ export type MemberStatus = 'active' | 'suspended';
 
 export interface Member {
   uid: string;
+  username?: string;
   memberCode: string;
   fullName: string;
   email: string;

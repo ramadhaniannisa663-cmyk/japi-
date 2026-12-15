@@ -8,6 +8,7 @@ interface MemberPortalViewProps {
   isSignedIn: boolean;
   member: Member | null;
   onUpdateProfile: (data: {
+    username: string;
     fullName: string;
     phone: string;
     institution: string;
@@ -24,6 +25,7 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
   onOpenAuth,
 }) => {
   const t = getCopy(lang);
+  const [username, setUsername] = useState(member?.username || '');
   const [fullName, setFullName] = useState(member?.fullName || '');
   const [phone, setPhone] = useState(member?.phone || '');
   const [institution, setInstitution] = useState(member?.institution || '');
@@ -34,6 +36,7 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
 
   useEffect(() => {
     if (member) {
+      setUsername(member.username || '');
       setFullName(member.fullName);
       setPhone(member.phone);
       setInstitution(member.institution);
@@ -76,6 +79,7 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
     setSaving(true);
     try {
       await onUpdateProfile({
+        username: username.trim(),
         fullName: fullName.trim(),
         phone: phone.trim(),
         institution: institution.trim(),
@@ -108,6 +112,9 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
                   {t.brand} · {t.memberPortal.cardTitle}
                 </p>
                 <h2 className="font-display text-3xl font-semibold mt-1">{member.fullName}</h2>
+                {member.username && (
+                  <p className="font-mono-tabular text-xs text-slate-300 mt-0.5">@{member.username}</p>
+                )}
                 <p className="text-xs text-slate-400 mt-0.5 truncate">{member.email}</p>
               </div>
               <span
@@ -171,7 +178,23 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="sm:col-span-2">
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  {t.auth.username}
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={32}
+                  pattern="^[a-zA-Z0-9_.-]+$"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm font-mono-tabular rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                   {t.auth.fullName}
                 </label>

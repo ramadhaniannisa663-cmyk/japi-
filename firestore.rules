@@ -99,11 +99,12 @@ service cloud.firestore {
         'totalBorrowedCount', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'uid', 'memberCode', 'fullName', 'email', 'phone', 'institution',
+        'uid', 'username', 'memberCode', 'fullName', 'email', 'phone', 'institution',
         'membershipTier', 'status', 'preferredLang', 'activeLoansCount',
         'totalBorrowedCount', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
+      (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 32 && data.username.matches('^[a-zA-Z0-9_.\\-]+$'))) &&
       data.memberCode is string && data.memberCode.size() >= 4 && data.memberCode.size() <= 32 &&
       data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
       data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
@@ -274,7 +275,7 @@ service cloud.firestore {
                       isAdmin() ||
                       (
                         isOwner(memberId) && (
-                          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'institution', 'preferredLang', 'updatedAt']) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'fullName', 'phone', 'institution', 'preferredLang', 'updatedAt']) ||
                           (
                             existing().status == 'active' &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['activeLoansCount', 'totalBorrowedCount', 'updatedAt']) &&
