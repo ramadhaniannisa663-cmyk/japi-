@@ -1,0 +1,760 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { BellRing } from 'lucide-react';
+import {
+  auth,
+  BOOTSTRAP_SUPER_ADMIN_EMAIL,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+  testConnection,
+} from './lib/firebase';
+import { INITIAL_BOOKS } from './data/seedCatalog';
+import { getCopy } from './i18n/translations';
+import { Book, Lang, Loan, Member, NotificationItem, ThemeMode } from './types/library';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AppView, Header } from './components/Header';
+import { UtilityToolbar } from './components/UtilityToolbar';
+import { CatalogView } from './components/CatalogView';
+import { BookDetailModal } from './components/BookDetailModal';
+import { LoansView } from './components/LoansView';
+import { NotificationsDrawer } from './components/NotificationsDrawer';
+import { AuthModal } from './components/AuthModal';
+import { MemberPortalView } from './components/MemberPortalView';
+import { AdminRegisterView } from './components/AdminRegisterView';
+import { AdminPortalView } from './components/AdminPortalView';
+
+function LibraryApp() {
+  const [lang, setLang] = useState<Lang>(() => {
+    const saved = localStorage.getItem('aksara_lang');
+    return saved === 'en' ? 'en' : 'id';
+  });
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem('aksara_theme');
+    return saved === 'light' || saved === 'black' || saved === 'navy' ? saved : 'navy';
+  });
+
+  const [activeView, setActiveView] = useState<AppView>('catalog');
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [member, setMember] = useState<Member | null>(null);
+  const [needsProfileCompletion, setNeedsProfileCompletion] = useState(false);
+
+  const [books, setBooks] = useState<Book[]>([]);
+  const [booksLoading, setBooksLoading] = useState(true);
+  const [isPreviewMode, setIsPreviewMode] = useState(false);
+
+  const [loans, setLoans] = useState<Loan[]>([]);
+  const [loansLoading, setLoansLoading] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+
+  const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  const reminderProcessedRef = useRef<Set<string>>(new Set());
+  const autoSeededRef = useRef(false);
+
+  const t = getCopy(lang);
+
+  // Sync theme on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'light') {
+      root.classList.remove('dark');
+      root.setAttribute('data-theme', 'light');
+    } else {
+      root.classList.add('dark');
+      root.setAttribute('data-theme', theme);
+    }
+    localStorage.setItem('aksara_theme', theme);
+  }, [theme]);
+
+  // Sync language preference
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    localStorage.setItem('aksara_lang', lang);
+  }, [lang]);
+
+  // Initial Firestore connectivity test
+  useEffect(() => {
+    testConnection();
+  }, []);
+
+  const loadBooks = useCallback(async () => {
+    setBooksLoading(true);
+    try {
+      const q = query(
+        collection(db, 'books'),
+        where('isPublished', '==', true),
+        limit(50)
+      );
+      const snap = await getDocs(q);
+      if (snap.empty) {
+        setBooks(INITIAL_BOOKS as Book[]);
+        setIsPreviewMode(true);
+      } else {
+        setBooks(snap.docs.map((d) => d.data() as Book));
+        setIsPreviewMode(false);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'books');
+    } finally {
+      setBooksLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadBooks();
+  }, [loadBooks]);
+
+  const syncInitialCatalog = useCallback(async () => {
+    if (!isAdmin) return;
+    const batch = writeBatch(db);
+    for (const b of INITIAL_BOOKS) {
+      batch.set(doc(db, 'books', b.id), {
+        ...b,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+      localStorage.setItem('aksara_catalog_seeded', 'true');
+      await loadBooks();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'books');
+    }
+  }, [isAdmin, loadBooks]);
+
+  // Auto-seed catalog once when Admin logs in and Firestore catalog is empty
+  useEffect(() => {
+    if (
+      isAdmin &&
+      isPreviewMode &&
+      !booksLoading &&
+      !autoSeededRef.current &&
+      localStorage.getItem('aksara_catalog_seeded') !== 'true'
+    ) {
+      autoSeededRef.current = true;
+      syncInitialCatalog();
+    }
+  }, [isAdmin, isPreviewMode, booksLoading, syncInitialCatalog]);
+
+  const loadMemberLoans = useCallback(async (uid: string) => {
+    setLoansLoading(true);
+    try {
+      const q = query(collection(db, 'loans'), where('memberId', '==', uid), limit(50));
+      const snap = await getDocs(q);
+      const loaded = snap.docs.map((d) => d.data() as Loan);
+      loaded.sort((a, b) => {
+        const aTime = a.borrowedAt instanceof Timestamp ? a.borrowedAt.toMillis() : 0;
+        const bTime = b.borrowedAt instanceof Timestamp ? b.borrowedAt.toMillis() : 0;
+        return bTime - aTime;
+      });
+      setLoans(loaded);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'loans');
+    } finally {
+      setLoansLoading(false);
+    }
+  }, []);
+
+  // Auth Readiness Gate
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (currentUser) => {
+      setUser(currentUser);
+      if (!currentUser) {
+        setIsAdmin(false);
+        setMember(null);
+        setLoans([]);
+        setNotifications([]);
+        setNeedsProfileCompletion(false);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        // Check admin status
+        let adminFlag =
+          Boolean(currentUser.emailVerified) &&
+          currentUser.email === BOOTSTRAP_SUPER_ADMIN_EMAIL;
+
+        if (!adminFlag) {
+          const adminDoc = await getDoc(doc(db, 'admins', currentUser.uid));
+          adminFlag = adminDoc.exists();
+        }
+        setIsAdmin(adminFlag);
+
+        // Check member profile
+        const memberSnap = await getDoc(doc(db, 'members', currentUser.uid));
+        if (memberSnap.exists()) {
+          const memData = memberSnap.data() as Member;
+          setMember(memData);
+          setNeedsProfileCompletion(false);
+          await loadMemberLoans(currentUser.uid);
+        } else {
+          setMember(null);
+          setNeedsProfileCompletion(true);
+          setAuthModalOpen(true);
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `members/${currentUser.uid}`);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsub;
+  }, [loadMemberLoans]);
+
+  // Live Notifications Listener (gated on authReady + uid)
+  const uid = user?.uid;
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    const notifQuery = query(
+      collection(db, 'notifications'),
+      where('memberId', '==', uid),
+      limit(50)
+    );
+    const unsubscribe = onSnapshot(
+      notifQuery,
+      (snapshot) => {
+        const items = snapshot.docs.map((d) => d.data() as NotificationItem);
+        items.sort((a, b) => {
+          const aTime = a.createdAt instanceof Timestamp ? a.createdAt.toMillis() : 0;
+          const bTime = b.createdAt instanceof Timestamp ? b.createdAt.toMillis() : 0;
+          return bTime - aTime;
+        });
+        setNotifications(items);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'notifications');
+      }
+    );
+    return unsubscribe;
+  }, [authReady, uid]);
+
+  // Automated Due-Soon / Overdue Return Reminder Engine
+  useEffect(() => {
+    if (!authReady || !uid || loans.length === 0) return;
+
+    const checkReminders = async () => {
+      const nowMs = Date.now();
+      for (const loan of loans) {
+        if (loan.status === 'returned') continue;
+        const dueDateObj =
+          loan.dueDate instanceof Timestamp ? loan.dueDate.toDate() : new Date(loan.dueDate);
+        const diffHours = (dueDateObj.getTime() - nowMs) / 3_600_000;
+
+        if (diffHours < 0) {
+          const key = `overdue:${loan.id}`;
+          const alreadyNotified =
+            reminderProcessedRef.current.has(key) ||
+            notifications.some((n) => n.loanId === loan.id && n.type === 'overdue');
+
+          if (!alreadyNotified) {
+            reminderProcessedRef.current.add(key);
+            const notifId = `notif_od_${loan.id}`;
+            try {
+              if (loan.status === 'borrowed') {
+                await updateDoc(doc(db, 'loans', loan.id), {
+                  status: 'overdue',
+                  updatedAt: serverTimestamp(),
+                });
+              }
+              await setDoc(doc(db, 'notifications', notifId), {
+                id: notifId,
+                memberId: uid,
+                loanId: loan.id,
+                bookId: loan.bookId,
+                bookTitle: loan.bookTitle,
+                type: 'overdue',
+                titleId: `Batas Pengembalian Terlewati: ${loan.bookTitle}`,
+                titleEn: `Overdue Return Notice: ${loan.bookTitleEn}`,
+                messageId: `Pinjaman ${loan.loanCode} telah melewati jatuh tempo. Segera lakukan pengembalian otomatis.`,
+                messageEn: `Loan ${loan.loanCode} is past its due date. Please complete automated return promptly.`,
+                isRead: false,
+                dueDate: loan.dueDate,
+                createdAt: serverTimestamp(),
+              });
+              if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+                new Notification(
+                  lang === 'en'
+                    ? `Overdue: ${loan.bookTitleEn}`
+                    : `Terlambat Dikembalikan: ${loan.bookTitle}`
+                );
+              }
+            } catch {
+              // ignore duplicate write races
+            }
+          }
+        } else if (diffHours <= 72) {
+          const key = `due_soon:${loan.id}`;
+          const alreadyNotified =
+            reminderProcessedRef.current.has(key) ||
+            notifications.some((n) => n.loanId === loan.id && n.type === 'due_soon');
+          if (!alreadyNotified) {
+            reminderProcessedRef.current.add(key);
+            const notifId = `notif_ds_${loan.id}`;
+            try {
+              await setDoc(doc(db, 'notifications', notifId), {
+                id: notifId,
+                memberId: uid,
+                loanId: loan.id,
+                bookId: loan.bookId,
+                bookTitle: loan.bookTitle,
+                type: 'due_soon',
+                titleId: `Pengingat Jatuh Tempo: ${loan.bookTitle}`,
+                titleEn: `Upcoming Return Reminder: ${loan.bookTitleEn}`,
+                messageId: `Pinjaman ${loan.loanCode} akan jatuh tempo dalam ${Math.max(1, Math.ceil(diffHours / 24))} hari.`,
+                messageEn: `Loan ${loan.loanCode} is due in ${Math.max(1, Math.ceil(diffHours / 24))} day(s).`,
+                isRead: false,
+                dueDate: loan.dueDate,
+                createdAt: serverTimestamp(),
+              });
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    };
+
+    checkReminders();
+  }, [authReady, uid, loans, notifications, lang]);
+
+  const handleGoogleSignIn = async () => {
+    await signInWithPopup(auth, googleProvider);
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setActiveView('catalog');
+  };
+
+  const handleCompleteMemberProfile = async (data: {
+    fullName: string;
+    phone: string;
+    institution: string;
+  }) => {
+    if (!user) return;
+    const memberCode = `AX-${new Date().getFullYear()}-${String(
+      Math.floor(1000 + Math.random() * 9000)
+    )}`;
+    const docData = {
+      uid: user.uid,
+      memberCode,
+      fullName: data.fullName,
+      email: user.email || '',
+      phone: data.phone,
+      institution: data.institution,
+      membershipTier: 'standard' as const,
+      status: 'active' as const,
+      preferredLang: lang,
+      activeLoansCount: 0,
+      totalBorrowedCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(doc(db, 'members', user.uid), docData);
+      const snap = await getDoc(doc(db, 'members', user.uid));
+      if (snap.exists()) {
+        setMember(snap.data() as Member);
+      }
+      setNeedsProfileCompletion(false);
+      await loadMemberLoans(user.uid);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `members/${user.uid}`);
+    }
+  };
+
+  const handleUpdateMemberProfile = async (data: {
+    fullName: string;
+    phone: string;
+    institution: string;
+    preferredLang: Lang;
+  }) => {
+    if (!user) return;
+    try {
+      await updateDoc(doc(db, 'members', user.uid), {
+        fullName: data.fullName,
+        phone: data.phone,
+        institution: data.institution,
+        preferredLang: data.preferredLang,
+        updatedAt: serverTimestamp(),
+      });
+      setLang(data.preferredLang);
+      setMember((prev) => (prev ? { ...prev, ...data } : prev));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `members/${user.uid}`);
+    }
+  };
+
+  const handleBorrowBook = async (book: Book, durationDays: number) => {
+    if (!user || !member) return;
+    const loanId = `ln_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const notifId = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const loanCode = `LN-${String(Math.floor(100000 + Math.random() * 900000))}`;
+    const dueDate = Timestamp.fromDate(new Date(Date.now() + durationDays * 86400_000));
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'loans', loanId), {
+      id: loanId,
+      loanCode,
+      bookId: book.id,
+      bookTitle: book.title,
+      bookTitleEn: book.titleEn,
+      bookAuthor: book.author,
+      bookCallNumber: book.callNumber,
+      memberId: user.uid,
+      memberName: member.fullName,
+      memberCode: member.memberCode,
+      status: 'borrowed',
+      borrowedAt: serverTimestamp(),
+      dueDate,
+      renewCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'books', book.id), {
+      availableCopies: book.availableCopies - 1,
+      borrowCount: book.borrowCount + 1,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'members', user.uid), {
+      activeLoansCount: member.activeLoansCount + 1,
+      totalBorrowedCount: member.totalBorrowedCount + 1,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      memberId: user.uid,
+      loanId,
+      bookId: book.id,
+      bookTitle: book.title,
+      type: 'borrow_confirmed',
+      titleId: `Peminjaman Aktif: ${book.title}`,
+      titleEn: `Loan Active: ${book.titleEn}`,
+      messageId: `Kode ${loanCode}. Jatuh tempo pengembalian otomatis dalam ${durationDays} hari.`,
+      messageEn: `Code ${loanCode}. Automated return due in ${durationDays} days.`,
+      isRead: false,
+      dueDate,
+      createdAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      setMember((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeLoansCount: prev.activeLoansCount + 1,
+              totalBorrowedCount: prev.totalBorrowedCount + 1,
+            }
+          : prev
+      );
+      await Promise.all([loadBooks(), loadMemberLoans(user.uid)]);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `loans/${loanId}`);
+    }
+  };
+
+  const handleReturnLoan = async (loan: Loan) => {
+    if (!user || !member) return;
+    const notifId = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const book = books.find((b) => b.id === loan.bookId);
+    const batch = writeBatch(db);
+
+    batch.update(doc(db, 'loans', loan.id), {
+      status: 'returned',
+      returnedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (book) {
+      batch.update(doc(db, 'books', book.id), {
+        availableCopies: Math.min(book.totalCopies, book.availableCopies + 1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.update(doc(db, 'members', user.uid), {
+      activeLoansCount: Math.max(0, member.activeLoansCount - 1),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      memberId: user.uid,
+      loanId: loan.id,
+      bookId: loan.bookId,
+      bookTitle: loan.bookTitle,
+      type: 'returned',
+      titleId: `Buku Dikembalikan: ${loan.bookTitle}`,
+      titleEn: `Book Returned: ${loan.bookTitleEn}`,
+      messageId: `Terima kasih, pengembalian untuk kode pinjaman ${loan.loanCode} telah tercatat.`,
+      messageEn: `Thank you, the return for loan ${loan.loanCode} has been recorded.`,
+      isRead: false,
+      dueDate: loan.dueDate,
+      createdAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      setMember((prev) =>
+        prev ? { ...prev, activeLoansCount: Math.max(0, prev.activeLoansCount - 1) } : prev
+      );
+      await Promise.all([loadBooks(), loadMemberLoans(user.uid)]);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `loans/${loan.id}`);
+    }
+  };
+
+  const handleRenewLoan = async (loan: Loan) => {
+    if (!user) return;
+    const currentDue =
+      loan.dueDate instanceof Timestamp ? loan.dueDate.toDate() : new Date(loan.dueDate);
+    const nextDue = Timestamp.fromDate(new Date(currentDue.getTime() + 7 * 86400_000));
+    try {
+      await updateDoc(doc(db, 'loans', loan.id), {
+        dueDate: nextDue,
+        renewCount: loan.renewCount + 1,
+        updatedAt: serverTimestamp(),
+      });
+      await loadMemberLoans(user.uid);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `loans/${loan.id}`);
+    }
+  };
+
+  const handleMarkNotificationRead = async (id: string) => {
+    try {
+      await updateDoc(doc(db, 'notifications', id), { isRead: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    const unread = notifications.filter((n) => !n.isRead);
+    if (unread.length === 0) return;
+    const batch = writeBatch(db);
+    for (const item of unread) {
+      batch.update(doc(db, 'notifications', item.id), { isRead: true });
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'notifications');
+    }
+  };
+
+  const unreadNotifications = useMemo(
+    () => notifications.filter((n) => !n.isRead).length,
+    [notifications]
+  );
+
+  const urgentDueLoans = useMemo(() => {
+    const now = Date.now();
+    return loans.filter((loan) => {
+      if (loan.status === 'returned') return false;
+      const due =
+        loan.dueDate instanceof Timestamp ? loan.dueDate.toDate() : new Date(loan.dueDate);
+      return due.getTime() - now <= 3 * 86400_000;
+    });
+  }, [loans]);
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <Header
+        lang={lang}
+        activeView={activeView}
+        onNavigate={setActiveView}
+        isSignedIn={Boolean(user)}
+        isAdmin={isAdmin}
+        userDisplayName={member?.fullName || user?.displayName || user?.email || ''}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onSignOut={handleSignOut}
+      />
+
+      <UtilityToolbar
+        lang={lang}
+        onChangeLang={setLang}
+        theme={theme}
+        onChangeTheme={setTheme}
+        unreadNotifications={unreadNotifications}
+        urgentDueCount={urgentDueLoans.length}
+        onOpenNotifications={() => setNotificationsOpen(true)}
+        isSignedIn={Boolean(user)}
+        isAdmin={isAdmin}
+        onOpenAdminRegister={() => setActiveView('admin-register')}
+      />
+
+      {/* Actionable Return Reminder Banner when user has due-soon or overdue books */}
+      {user && urgentDueLoans.length > 0 && activeView !== 'loans' && (
+        <div className="border-b border-amber-500/30 bg-amber-500/10">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300 font-medium">
+              <BellRing className="w-4 h-4 shrink-0" />
+              <span>
+                {t.notifications.dueBannerTitle}: {urgentDueLoans.length}{' '}
+                {t.notifications.dueBannerBody}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveView('loans')}
+              className="font-semibold underline text-[var(--text-primary)] cursor-pointer"
+            >
+              {t.notifications.viewLoans}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main className="flex-1">
+        {activeView === 'catalog' && (
+          <CatalogView
+            lang={lang}
+            books={books}
+            loading={booksLoading}
+            isPreviewMode={isPreviewMode}
+            isAdmin={isAdmin}
+            onSyncCatalog={syncInitialCatalog}
+            onSelectBook={(book) => setSelectedBook(book)}
+          />
+        )}
+
+        {activeView === 'loans' && (
+          <LoansView
+            lang={lang}
+            isSignedIn={Boolean(user)}
+            loans={loans}
+            loading={loansLoading}
+            onReturnLoan={handleReturnLoan}
+            onRenewLoan={handleRenewLoan}
+            onBrowseCatalog={() => setActiveView('catalog')}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        )}
+
+        {activeView === 'member' && (
+          <MemberPortalView
+            lang={lang}
+            isSignedIn={Boolean(user)}
+            member={member}
+            onUpdateProfile={handleUpdateMemberProfile}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        )}
+
+        {activeView === 'admin-register' && (
+          <AdminRegisterView
+            lang={lang}
+            user={user}
+            isAdmin={isAdmin}
+            onOpenAuth={() => setAuthModalOpen(true)}
+            onGoAdminPortal={() => setActiveView('admin')}
+          />
+        )}
+
+        {activeView === 'admin' && (
+          <AdminPortalView
+            lang={lang}
+            user={user}
+            isAdmin={isAdmin}
+            books={books}
+            onRefreshBooks={loadBooks}
+            onSyncInitialCatalog={syncInitialCatalog}
+          />
+        )}
+      </main>
+
+      <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] py-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[var(--text-muted)]">
+          <p className="font-medium text-[var(--text-secondary)]">
+            {t.brand} · {t.hero.kicker}
+          </p>
+          <div className="flex flex-wrap items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setActiveView('catalog')}
+              className="hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {t.nav.catalog}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('loans')}
+              className="hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {t.nav.loans}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView(isAdmin ? 'admin' : 'admin-register')}
+              className="hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {t.nav.admin}
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      <BookDetailModal
+        book={selectedBook}
+        lang={lang}
+        isSignedIn={Boolean(user)}
+        member={member}
+        activeLoans={loans}
+        isPreviewMode={isPreviewMode}
+        onClose={() => setSelectedBook(null)}
+        onBorrow={handleBorrowBook}
+        onOpenAuth={() => setAuthModalOpen(true)}
+      />
+
+      <NotificationsDrawer
+        open={notificationsOpen}
+        lang={lang}
+        notifications={notifications}
+        onClose={() => setNotificationsOpen(false)}
+        onMarkRead={handleMarkNotificationRead}
+        onMarkAllRead={handleMarkAllRead}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        lang={lang}
+        needsProfileCompletion={needsProfileCompletion}
+        defaultFullName={user?.displayName || ''}
+        defaultEmail={user?.email || ''}
+        onClose={() => setAuthModalOpen(false)}
+        onGoogleSignIn={handleGoogleSignIn}
+        onCompleteMemberProfile={handleCompleteMemberProfile}
+        onGoAdminRegister={() => setActiveView('admin-register')}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <LibraryApp />
+    </ErrorBoundary>
+  );
+}

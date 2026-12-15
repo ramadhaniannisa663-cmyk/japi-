@@ -1,0 +1,403 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection test document (no PII)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'ramadhaniannisa663@gmail.com';
+    }
+
+    function isAdmin() {
+      return isEmailVerified() && (
+        isBootstrappedSuperAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSuperAdmin() {
+      return isEmailVerified() && (
+        isBootstrappedSuperAdmin() ||
+        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin')
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidBook(data) {
+      return data.keys().hasAll([
+        'id', 'title', 'titleEn', 'author', 'isbn', 'callNumber', 'category',
+        'publishedYear', 'publisher', 'pages', 'language', 'synopsisId',
+        'synopsisEn', 'coverImage', 'coverVariant', 'totalCopies',
+        'availableCopies', 'borrowCount', 'isPublished', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'title', 'titleEn', 'author', 'isbn', 'callNumber', 'category',
+        'publishedYear', 'publisher', 'pages', 'language', 'synopsisId',
+        'synopsisEn', 'coverImage', 'coverVariant', 'totalCopies',
+        'availableCopies', 'borrowCount', 'isPublished', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+      data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 200 &&
+      data.author is string && data.author.size() >= 1 && data.author.size() <= 150 &&
+      data.isbn is string && data.isbn.size() >= 5 && data.isbn.size() <= 32 &&
+      data.callNumber is string && data.callNumber.size() >= 2 && data.callNumber.size() <= 40 &&
+      data.category in ['technology', 'literature', 'science', 'history', 'economics', 'design'] &&
+      data.publishedYear is int && data.publishedYear >= 1400 && data.publishedYear <= 2100 &&
+      data.publisher is string && data.publisher.size() >= 1 && data.publisher.size() <= 120 &&
+      data.pages is int && data.pages >= 1 && data.pages <= 20000 &&
+      data.language is string && data.language.size() >= 2 && data.language.size() <= 40 &&
+      data.synopsisId is string && data.synopsisId.size() >= 10 && data.synopsisId.size() <= 2000 &&
+      data.synopsisEn is string && data.synopsisEn.size() >= 10 && data.synopsisEn.size() <= 2000 &&
+      data.coverImage is string && data.coverImage.size() <= 300 &&
+      data.coverVariant is string && data.coverVariant.size() <= 40 &&
+      data.totalCopies is int && data.totalCopies >= 1 && data.totalCopies <= 500 &&
+      data.availableCopies is int && data.availableCopies >= 0 && data.availableCopies <= data.totalCopies &&
+      data.borrowCount is int && data.borrowCount >= 0 &&
+      data.isPublished is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll([
+        'uid', 'memberCode', 'fullName', 'email', 'phone', 'institution',
+        'membershipTier', 'status', 'preferredLang', 'activeLoansCount',
+        'totalBorrowedCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'memberCode', 'fullName', 'email', 'phone', 'institution',
+        'membershipTier', 'status', 'preferredLang', 'activeLoansCount',
+        'totalBorrowedCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.memberCode is string && data.memberCode.size() >= 4 && data.memberCode.size() <= 32 &&
+      data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+      data.phone is string && data.phone.size() <= 32 &&
+      data.institution is string && data.institution.size() <= 140 &&
+      data.membershipTier in ['standard', 'researcher', 'faculty'] &&
+      data.status in ['active', 'suspended'] &&
+      data.preferredLang in ['id', 'en'] &&
+      data.activeLoansCount is int && data.activeLoansCount >= 0 && data.activeLoansCount <= 50 &&
+      data.totalBorrowedCount is int && data.totalBorrowedCount >= 0 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidLoan(data) {
+      return data.keys().hasAll([
+        'id', 'loanCode', 'bookId', 'bookTitle', 'bookTitleEn', 'bookAuthor',
+        'bookCallNumber', 'memberId', 'memberName', 'memberCode', 'status',
+        'borrowedAt', 'dueDate', 'renewCount', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'loanCode', 'bookId', 'bookTitle', 'bookTitleEn', 'bookAuthor',
+        'bookCallNumber', 'memberId', 'memberName', 'memberCode', 'status',
+        'borrowedAt', 'dueDate', 'returnedAt', 'renewCount', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.loanCode is string && data.loanCode.size() >= 4 && data.loanCode.size() <= 32 &&
+      isValidId(data.bookId) &&
+      data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 200 &&
+      data.bookTitleEn is string && data.bookTitleEn.size() >= 1 && data.bookTitleEn.size() <= 200 &&
+      data.bookAuthor is string && data.bookAuthor.size() >= 1 && data.bookAuthor.size() <= 150 &&
+      data.bookCallNumber is string && data.bookCallNumber.size() >= 1 && data.bookCallNumber.size() <= 40 &&
+      isValidId(data.memberId) &&
+      data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+      data.memberCode is string && data.memberCode.size() >= 4 && data.memberCode.size() <= 32 &&
+      data.status in ['borrowed', 'returned', 'overdue'] &&
+      data.borrowedAt is timestamp &&
+      data.dueDate is timestamp &&
+      (!('returnedAt' in data) || data.returnedAt is timestamp) &&
+      data.renewCount is int && data.renewCount >= 0 && data.renewCount <= 5 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+        'id', 'memberId', 'loanId', 'bookId', 'bookTitle', 'type',
+        'titleId', 'titleEn', 'messageId', 'messageEn', 'isRead',
+        'dueDate', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'memberId', 'loanId', 'bookId', 'bookTitle', 'type',
+        'titleId', 'titleEn', 'messageId', 'messageEn', 'isRead',
+        'dueDate', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.memberId) &&
+      isValidId(data.loanId) &&
+      isValidId(data.bookId) &&
+      data.bookTitle is string && data.bookTitle.size() >= 1 && data.bookTitle.size() <= 200 &&
+      data.type in ['borrow_confirmed', 'due_soon', 'overdue', 'returned', 'admin_notice'] &&
+      data.titleId is string && data.titleId.size() >= 1 && data.titleId.size() <= 160 &&
+      data.titleEn is string && data.titleEn.size() >= 1 && data.titleEn.size() <= 160 &&
+      data.messageId is string && data.messageId.size() >= 1 && data.messageId.size() <= 500 &&
+      data.messageEn is string && data.messageEn.size() >= 1 && data.messageEn.size() <= 500 &&
+      data.isRead is bool &&
+      data.dueDate is timestamp &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidAdmin(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'fullName', 'role', 'department', 'approvedBy', 'clearanceId', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'fullName', 'role', 'department', 'approvedBy', 'clearanceId', 'createdAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+      data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+      data.role in ['super_admin', 'librarian_admin'] &&
+      data.department is string && data.department.size() >= 2 && data.department.size() <= 120 &&
+      data.approvedBy is string && data.approvedBy.size() >= 1 && data.approvedBy.size() <= 128 &&
+      data.clearanceId is string && data.clearanceId.size() >= 4 && data.clearanceId.size() <= 128 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidAdminApplication(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'fullName', 'department', 'employeeId',
+        'supervisorEmail', 'justification', 'clearanceSignature', 'challengeId',
+        'totpVerified', 'masterKeyVerified', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'fullName', 'department', 'employeeId',
+        'supervisorEmail', 'justification', 'clearanceSignature', 'challengeId',
+        'totpVerified', 'masterKeyVerified', 'status', 'reviewedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+      data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+      data.department is string && data.department.size() >= 2 && data.department.size() <= 120 &&
+      data.employeeId is string && data.employeeId.size() >= 3 && data.employeeId.size() <= 64 &&
+      data.supervisorEmail is string && data.supervisorEmail.size() >= 3 && data.supervisorEmail.size() <= 160 &&
+      data.justification is string && data.justification.size() >= 20 && data.justification.size() <= 800 &&
+      data.clearanceSignature is string && data.clearanceSignature.size() >= 16 && data.clearanceSignature.size() <= 128 &&
+      data.challengeId is string && data.challengeId.size() >= 8 && data.challengeId.size() <= 128 &&
+      data.totpVerified is bool &&
+      data.masterKeyVerified is bool &&
+      data.status in ['pending_review', 'approved', 'rejected'] &&
+      (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Books Catalog
+    match /books/{bookId} {
+      allow get: if isValidId(bookId) && (existing().isPublished == true || isAdmin());
+      allow list: if resource.data.isPublished == true || isAdmin();
+      allow create: if isValidId(bookId) && isAdmin() && isValidBook(incoming()) &&
+                    incoming().id == bookId &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time;
+      allow update: if isValidId(bookId) && isValidBook(incoming()) &&
+                    incoming().id == existing().id &&
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      (
+                        isEmailVerified() &&
+                        exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+                        get(/databases/$(database)/documents/members/$(request.auth.uid)).data.status == 'active' &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['availableCopies', 'borrowCount', 'updatedAt']) &&
+                        (
+                          (incoming().availableCopies == existing().availableCopies - 1 &&
+                           existing().availableCopies > 0 &&
+                           incoming().borrowCount == existing().borrowCount + 1) ||
+                          (incoming().availableCopies == existing().availableCopies + 1 &&
+                           incoming().availableCopies <= existing().totalCopies &&
+                           incoming().borrowCount == existing().borrowCount)
+                        )
+                      )
+                    );
+      allow delete: if isValidId(bookId) && isAdmin();
+    }
+
+    // 2. Members (Strict PII Isolation)
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && (isOwner(memberId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(memberId) && isEmailVerified() && isOwner(memberId) &&
+                    isValidMember(incoming()) &&
+                    incoming().uid == request.auth.uid &&
+                    incoming().email == request.auth.token.email &&
+                    incoming().membershipTier == 'standard' &&
+                    incoming().status == 'active' &&
+                    incoming().activeLoansCount == 0 &&
+                    incoming().totalBorrowedCount == 0 &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId) && isEmailVerified() && isValidMember(incoming()) &&
+                    incoming().uid == existing().uid &&
+                    incoming().memberCode == existing().memberCode &&
+                    incoming().email == existing().email &&
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      (
+                        isOwner(memberId) && (
+                          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'institution', 'preferredLang', 'updatedAt']) ||
+                          (
+                            existing().status == 'active' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['activeLoansCount', 'totalBorrowedCount', 'updatedAt']) &&
+                            (
+                              (incoming().activeLoansCount == existing().activeLoansCount + 1 &&
+                               incoming().totalBorrowedCount == existing().totalBorrowedCount + 1) ||
+                              (incoming().activeLoansCount == existing().activeLoansCount - 1 &&
+                               incoming().activeLoansCount >= 0 &&
+                               incoming().totalBorrowedCount == existing().totalBorrowedCount)
+                            )
+                          )
+                        )
+                      )
+                    );
+      allow delete: if isValidId(memberId) && isAdmin();
+    }
+
+    // 3. Automated Loans
+    match /loans/{loanId} {
+      allow get: if isValidId(loanId) && isSignedIn() && (existing().memberId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
+      allow create: if isValidId(loanId) && isEmailVerified() && isValidLoan(incoming()) &&
+                    incoming().id == loanId &&
+                    incoming().memberId == request.auth.uid &&
+                    incoming().status == 'borrowed' &&
+                    !('returnedAt' in incoming()) &&
+                    incoming().renewCount == 0 &&
+                    incoming().borrowedAt == request.time &&
+                    incoming().updatedAt == request.time &&
+                    exists(/databases/$(database)/documents/books/$(incoming().bookId)) &&
+                    exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
+                    get(/databases/$(database)/documents/members/$(request.auth.uid)).data.status == 'active' &&
+                    getAfter(/databases/$(database)/documents/books/$(incoming().bookId)).data.availableCopies ==
+                      get(/databases/$(database)/documents/books/$(incoming().bookId)).data.availableCopies - 1;
+      allow update: if isValidId(loanId) && isEmailVerified() && isValidLoan(incoming()) &&
+                    incoming().id == existing().id &&
+                    incoming().loanCode == existing().loanCode &&
+                    incoming().bookId == existing().bookId &&
+                    incoming().memberId == existing().memberId &&
+                    incoming().borrowedAt == existing().borrowedAt &&
+                    incoming().updatedAt == request.time && (
+                      isAdmin() ||
+                      (
+                        existing().memberId == request.auth.uid &&
+                        existing().status != 'returned' && (
+                          // Action: Return book atomically
+                          (
+                            incoming().status == 'returned' &&
+                            'returnedAt' in incoming() &&
+                            incoming().returnedAt == request.time &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'returnedAt', 'updatedAt']) &&
+                            getAfter(/databases/$(database)/documents/books/$(existing().bookId)).data.availableCopies ==
+                              get(/databases/$(database)/documents/books/$(existing().bookId)).data.availableCopies + 1
+                          ) ||
+                          // Action: Renew loan (+7 days, max 2 renewals)
+                          (
+                            incoming().status == 'borrowed' &&
+                            existing().status == 'borrowed' &&
+                            incoming().renewCount == existing().renewCount + 1 &&
+                            incoming().renewCount <= 2 &&
+                            incoming().dueDate > existing().dueDate &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['dueDate', 'renewCount', 'updatedAt'])
+                          )
+                        )
+                      )
+                    );
+      allow delete: if isValidId(loanId) && isAdmin();
+    }
+
+    // 4. Return Notifications
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (existing().memberId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
+      allow create: if isValidId(notifId) && isEmailVerified() && isValidNotification(incoming()) &&
+                    incoming().id == notifId &&
+                    (incoming().memberId == request.auth.uid || isAdmin()) &&
+                    incoming().createdAt == request.time;
+      allow update: if isValidId(notifId) && isEmailVerified() && isValidNotification(incoming()) &&
+                    incoming().id == existing().id &&
+                    incoming().memberId == existing().memberId &&
+                    incoming().createdAt == existing().createdAt &&
+                    (
+                      isAdmin() ||
+                      (existing().memberId == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['isRead']))
+                    );
+      allow delete: if isValidId(notifId) && isSignedIn() && (existing().memberId == request.auth.uid || isAdmin());
+    }
+
+    // 5. Verified Admins Registry
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isSignedIn() && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId) && isSuperAdmin() && isValidAdmin(incoming()) &&
+                    incoming().uid == adminId &&
+                    incoming().createdAt == request.time;
+      allow update: if isValidId(adminId) && isSuperAdmin() && isValidAdmin(incoming()) &&
+                    incoming().uid == existing().uid &&
+                    incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(adminId) && isSuperAdmin();
+    }
+
+    // 6. Admin Registration Applications (Complex Multi-Layer Verification Queue)
+    match /adminApplications/{applicantUid} {
+      allow get: if isValidId(applicantUid) && isSignedIn() && (request.auth.uid == applicantUid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(applicantUid) && isEmailVerified() && isOwner(applicantUid) &&
+                    isValidAdminApplication(incoming()) &&
+                    incoming().uid == request.auth.uid &&
+                    incoming().email == request.auth.token.email &&
+                    incoming().totpVerified == true &&
+                    incoming().masterKeyVerified == true &&
+                    incoming().status == 'pending_review' &&
+                    !('reviewedBy' in incoming()) &&
+                    incoming().createdAt == request.time &&
+                    incoming().updatedAt == request.time;
+      allow update: if isValidId(applicantUid) && isAdmin() && isValidAdminApplication(incoming()) &&
+                    incoming().uid == existing().uid &&
+                    incoming().email == existing().email &&
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().updatedAt == request.time &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+      allow delete: if isValidId(applicantUid) && isAdmin();
+    }
+  }
+}

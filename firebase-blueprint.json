@@ -1,0 +1,185 @@
+{
+  "entities": {
+    "Book": {
+      "title": "Book",
+      "description": "Digital library catalog item with bilingual metadata and automated stock tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "author": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "isbn": { "type": "string", "minLength": 5, "maxLength": 32 },
+        "callNumber": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "category": { "type": "string", "enum": ["technology", "literature", "science", "history", "economics", "design"], "maxLength": 40 },
+        "publishedYear": { "type": "number" },
+        "publisher": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "pages": { "type": "number" },
+        "language": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "synopsisId": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "synopsisEn": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "coverImage": { "type": "string", "maxLength": 300 },
+        "coverVariant": { "type": "string", "maxLength": 40 },
+        "totalCopies": { "type": "number" },
+        "availableCopies": { "type": "number" },
+        "borrowCount": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "title", "titleEn", "author", "isbn", "callNumber", "category",
+        "publishedYear", "publisher", "pages", "language", "synopsisId",
+        "synopsisEn", "coverImage", "coverVariant", "totalCopies",
+        "availableCopies", "borrowCount", "isPublished", "createdAt", "updatedAt"
+      ]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Registered library member profile containing PII restricted to owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "institution": { "type": "string", "maxLength": 140 },
+        "membershipTier": { "type": "string", "enum": ["standard", "researcher", "faculty"], "maxLength": 32 },
+        "status": { "type": "string", "enum": ["active", "suspended"], "maxLength": 20 },
+        "preferredLang": { "type": "string", "enum": ["id", "en"], "maxLength": 8 },
+        "activeLoansCount": { "type": "number" },
+        "totalBorrowedCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "memberCode", "fullName", "email", "phone", "institution",
+        "membershipTier", "status", "preferredLang", "activeLoansCount",
+        "totalBorrowedCount", "createdAt", "updatedAt"
+      ]
+    },
+    "Loan": {
+      "title": "Loan",
+      "description": "Automated book borrowing transaction and due-date tracking record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loanCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "bookId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "bookTitleEn": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "bookAuthor": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "bookCallNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["borrowed", "returned", "overdue"], "maxLength": 20 },
+        "borrowedAt": { "type": "string", "format": "date-time" },
+        "dueDate": { "type": "string", "format": "date-time" },
+        "returnedAt": { "type": "string", "format": "date-time" },
+        "renewCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "loanCode", "bookId", "bookTitle", "bookTitleEn", "bookAuthor",
+        "bookCallNumber", "memberId", "memberName", "memberCode", "status",
+        "borrowedAt", "dueDate", "renewCount", "updatedAt"
+      ]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Return reminder and borrowing status notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loanId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "type": { "type": "string", "enum": ["borrow_confirmed", "due_soon", "overdue", "returned", "admin_notice"], "maxLength": 32 },
+        "titleId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "messageEn": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "isRead": { "type": "boolean" },
+        "dueDate": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "memberId", "loanId", "bookId", "bookTitle", "type",
+        "titleId", "titleEn", "messageId", "messageEn", "isRead",
+        "dueDate", "createdAt"
+      ]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Verified library administrator role document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "librarian_admin"], "maxLength": 32 },
+        "department": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "approvedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clearanceId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "fullName", "role", "department", "approvedBy", "clearanceId", "createdAt"]
+    },
+    "AdminApplication": {
+      "title": "AdminApplication",
+      "description": "Multi-layer verified administrator registration dossier awaiting super-admin review.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "department": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "employeeId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "supervisorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "justification": { "type": "string", "minLength": 20, "maxLength": 800 },
+        "clearanceSignature": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "challengeId": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "totpVerified": { "type": "boolean" },
+        "masterKeyVerified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_review", "approved", "rejected"], "maxLength": 32 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "email", "fullName", "department", "employeeId",
+        "supervisorEmail", "justification", "clearanceSignature", "challengeId",
+        "totpVerified", "masterKeyVerified", "status", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Publicly browsable digital library book catalog."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Private member profile documents restricted to owner and admins."
+    },
+    "/loans/{loanId}": {
+      "schema": { "$ref": "#/entities/Loan" },
+      "description": "Automated borrowing records scoped to member owner and admins."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Return reminders and status notifications scoped to recipient and admins."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Trusted administrator role registry controlled exclusively by super admins."
+    },
+    "/adminApplications/{applicantUid}": {
+      "schema": { "$ref": "#/entities/AdminApplication" },
+      "description": "Multi-layer verified admin enrollment dossiers."
+    }
+  }
+}

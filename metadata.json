@@ -1,0 +1,8 @@
+{
+  "name": "Aksara Digital Library",
+  "description": "Perpustakaan digital modern dengan pencarian buku, sistem peminjaman otomatis, notifikasi pengembalian, portal anggota, dan portal admin terverifikasi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
