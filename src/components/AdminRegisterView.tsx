@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Crown, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { User } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  generateBase32Secret,
+  hashMasterKeyPBKDF2,
+  sha256Hex,
+  verifyMasterKeyPBKDF2,
+  verifyTotpWebCrypto,
+} from '../lib/adminCrypto';
 import { AdminApplication, Lang } from '../types/library';
 import { getCopy } from '../i18n/translations';
 
@@ -12,9 +19,11 @@ interface AdminRegisterViewProps {
   isAdmin: boolean;
   onOpenAuth: () => void;
   onGoAdminPortal: () => void;
+  onSuperAdminClaimed: () => void;
 }
 
 interface ChallengePayload {
+  mode: 'server' | 'webcrypto';
   challengeId: string;
   totpSecret: string;
   otpauthUri: string;
@@ -30,11 +39,18 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
   isAdmin,
   onOpenAuth,
   onGoAdminPortal,
+  onSuperAdminClaimed,
 }) => {
   const t = getCopy(lang);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [existingApp, setExistingApp] = useState<AdminApplication | null>(null);
   const [keyConfigured, setKeyConfigured] = useState<boolean | null>(null);
+  const [superAdminClaimed, setSuperAdminClaimed] = useState<boolean | null>(null);
+
+  // One-time Super Admin Bootstrap ('japi')
+  const [bootstrapName, setBootstrapName] = useState('japi');
+  const [bootstrapDept, setBootstrapDept] = useState('Kepala Perpustakaan');
+  const [bootstrapMasterKey, setBootstrapMasterKey] = useState('');
 
   // Layer 2 inputs
   const [masterKey, setMasterKey] = useState('');
@@ -60,23 +76,33 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
     setFullName(user.displayName || '');
 
     const loadStatus = async () => {
+      let configured = false;
       try {
         const token = await user.getIdToken();
         const res = await fetch('/api/admin/enrollment/status', {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (res.ok) {
+        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
           const data = await res.json();
-          setKeyConfigured(Boolean(data.configured));
+          configured = Boolean(data.configured);
         }
       } catch {
-        // ignore
+        // Express backend unavailable (e.g. static hosting)
       }
 
       try {
-        const snap = await getDoc(doc(db, 'adminApplications', user.uid));
-        if (snap.exists()) {
-          setExistingApp(snap.data() as AdminApplication);
+        const [lockSnap, cfgSnap, appSnap] = await Promise.all([
+          getDoc(doc(db, 'system', 'superAdminLock')),
+          getDoc(doc(db, 'system', 'adminEnrollmentConfig')),
+          getDoc(doc(db, 'adminApplications', user.uid)),
+        ]);
+        setSuperAdminClaimed(lockSnap.exists());
+        if (cfgSnap.exists()) {
+          configured = true;
+        }
+        setKeyConfigured(configured);
+        if (appSnap.exists()) {
+          setExistingApp(appSnap.data() as AdminApplication);
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.GET, `adminApplications/${user.uid}`);
@@ -128,6 +154,175 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
     );
   }
 
+  // One-time Super Admin Bootstrap Claim (e.g. "japi") when no superAdminLock exists yet
+  const handleClaimSuperAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (bootstrapMasterKey.trim().length < 12) {
+      setErrorMsg(
+        lang === 'id'
+          ? 'Kunci Master Pendaftaran Admin minimal 12 karakter.'
+          : 'Institutional Master Key must be at least 12 characters.'
+      );
+      return;
+    }
+    setErrorMsg('');
+    setBusy(true);
+    try {
+      const cleanName = bootstrapName.trim();
+      const hashed = await hashMasterKeyPBKDF2(bootstrapMasterKey.trim());
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'system', 'superAdminLock'), {
+        uid: user.uid,
+        adminName: cleanName,
+        claimed: true,
+        createdAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'admins', user.uid), {
+        uid: user.uid,
+        email: user.email || '',
+        fullName: cleanName,
+        role: 'super_admin',
+        department: bootstrapDept.trim() || 'Super Admin',
+        approvedBy: user.uid,
+        clearanceId: 'BOOTSTRAP-SUPER-ADMIN',
+        createdAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'system', 'adminEnrollmentConfig'), {
+        keyHash: hashed.keyHash,
+        salt: hashed.salt,
+        iterations: hashed.iterations,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      // Sync to Express server if running
+      try {
+        const token = await user.getIdToken();
+        await fetch('/api/admin/enrollment/set-master-key', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ masterKey: bootstrapMasterKey.trim() }),
+        });
+      } catch {
+        // optional when running static hosting
+      }
+
+      onSuperAdminClaimed();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'system/superAdminLock');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (superAdminClaimed === false) {
+    return (
+      <div className="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+        <div className="border-b border-[var(--border-hairline)] pb-5 space-y-2">
+          <div className="inline-flex items-center gap-2 text-xs font-mono-tabular uppercase tracking-wider text-[var(--text-muted)]">
+            <Crown className="w-4 h-4" />
+            <span>Initial Super Admin Setup</span>
+          </div>
+          <h1 className="font-display text-4xl font-semibold text-[var(--text-primary)]">
+            {lang === 'id'
+              ? 'Aktivasi Akun Super Admin Pertama'
+              : 'Activate Primary Super Admin Account'}
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            {lang === 'id'
+              ? 'Belum ada Super Admin yang diklaim. Aktivasi ini hanya dapat dilakukan satu kali oleh pemilik sistem dan otomatis mengunci setelah selesai.'
+              : 'No Super Admin has been claimed yet. This one-time setup locks permanently once activated.'}
+          </p>
+        </div>
+
+        {errorMsg && (
+          <div className="p-3.5 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
+            {errorMsg}
+          </div>
+        )}
+
+        <form
+          onSubmit={handleClaimSuperAdmin}
+          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-8 space-y-4"
+        >
+          <div className="p-3 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-xs font-mono-tabular">
+            {user.email}
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+              {lang === 'id' ? 'Nama Akun Super Admin' : 'Super Admin Name'} *
+            </label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              maxLength={64}
+              value={bootstrapName}
+              onChange={(e) => setBootstrapName(e.target.value)}
+              className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+              {t.adminRegister.departmentLabel} *
+            </label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              maxLength={120}
+              value={bootstrapDept}
+              onChange={(e) => setBootstrapDept(e.target.value)}
+              className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+              {lang === 'id'
+                ? 'Buat Kunci Master Pendaftaran Admin (min. 12 karakter)'
+                : 'Create Admin Enrollment Master Key (min. 12 chars)'}{' '}
+              *
+            </label>
+            <input
+              type="password"
+              required
+              minLength={12}
+              maxLength={128}
+              value={bootstrapMasterKey}
+              onChange={(e) => setBootstrapMasterKey(e.target.value)}
+              placeholder="min. 12 karakter..."
+              className="w-full px-3.5 py-2.5 text-sm rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+            />
+            <p className="text-[11px] text-[var(--text-muted)] mt-1">
+              {lang === 'id'
+                ? 'Kunci ini digunakan untuk memverifikasi calon admin baru di masa mendatang.'
+                : 'This key will be required for future librarian admin applicants during Layer 2 verification.'}
+            </p>
+          </div>
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full py-3 px-5 text-sm font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
+          >
+            {busy
+              ? '...'
+              : lang === 'id'
+              ? `Aktifkan Super Admin (${bootstrapName || 'japi'})`
+              : `Activate Super Admin (${bootstrapName || 'japi'})`}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   if (existingApp) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-14">
@@ -175,20 +370,71 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
     setErrorMsg('');
     setBusy(true);
     try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/admin/enrollment/challenge', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ masterKey, employeeId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Challenge failed.');
+      // Try Express server verification first
+      let usedServer = false;
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch('/api/admin/enrollment/challenge', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ masterKey, employeeId }),
+        });
+        if (res.headers.get('content-type')?.includes('application/json')) {
+          usedServer = true;
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.error || 'Challenge failed.');
+          }
+          setChallenge({ ...data, mode: 'server' } as ChallengePayload);
+          setStep(3);
+          return;
+        }
+      } catch (serverErr) {
+        if (usedServer) throw serverErr;
       }
-      setChallenge(data as ChallengePayload);
+
+      // Static hosting fallback: verify PBKDF2 hash stored in Firestore /system/adminEnrollmentConfig
+      const cfgSnap = await getDoc(doc(db, 'system', 'adminEnrollmentConfig'));
+      if (!cfgSnap.exists()) {
+        throw new Error(t.adminRegister.unconfiguredWarning);
+      }
+      const cfg = cfgSnap.data() as { keyHash: string; salt: string; iterations: number };
+      const valid = await verifyMasterKeyPBKDF2(
+        masterKey.trim(),
+        cfg.keyHash,
+        cfg.salt,
+        cfg.iterations
+      );
+      if (!valid) {
+        throw new Error(
+          lang === 'id'
+            ? 'Kunci otorisasi master institusi tidak valid.'
+            : 'Institutional master authorization key is invalid.'
+        );
+      }
+
+      const challengeId = toRandomHex(16);
+      const totpSecret = generateBase32Secret(20);
+      const matrixSeed = toRandomHex(4).toUpperCase();
+      const empPrefix =
+        employeeId.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'LIBR';
+      const challengeHashPreview = await sha256Hex(`${challengeId}:${matrixSeed}:${empPrefix}`);
+      const issuer = encodeURIComponent('Aksara Library Admin');
+      const account = encodeURIComponent(user.email || '');
+
+      setChallenge({
+        mode: 'webcrypto',
+        challengeId,
+        totpSecret,
+        otpauthUri: `otpauth://totp/${issuer}:${account}?secret=${totpSecret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`,
+        matrixSeed,
+        empPrefix,
+        challengeHashPreview,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
       setStep(3);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Verification failed.');
@@ -197,30 +443,65 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
     }
   };
 
+  function toRandomHex(bytesLen: number): string {
+    const arr = crypto.getRandomValues(new Uint8Array(bytesLen));
+    return Array.from(arr)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
   const handleVerifyLayer3 = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!challenge) return;
     setErrorMsg('');
     setBusy(true);
     try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/admin/enrollment/verify', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          challengeId: challenge.challengeId,
-          totpCode,
-          securityToken,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || '2FA verification failed.');
+      if (challenge.mode === 'server') {
+        const token = await user.getIdToken();
+        const res = await fetch('/api/admin/enrollment/verify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            challengeId: challenge.challengeId,
+            totpCode,
+            securityToken,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || '2FA verification failed.');
+        }
+        setClearanceSignature(data.clearanceSignature);
+        setStep(4);
+        return;
       }
-      setClearanceSignature(data.clearanceSignature);
+
+      if (Date.now() > challenge.expiresAt) {
+        throw new Error('Challenge expired. Please restart verification.');
+      }
+      const totpOk = await verifyTotpWebCrypto(challenge.totpSecret, totpCode);
+      if (!totpOk) {
+        throw new Error(
+          lang === 'id'
+            ? 'Kode 6-digit autentikator (TOTP) tidak valid.'
+            : 'Invalid 6-digit authenticator code (TOTP).'
+        );
+      }
+      const expectedToken = `${challenge.empPrefix}-${challenge.challengeHashPreview
+        .slice(0, 6)
+        .toUpperCase()}`;
+      if (securityToken.trim().toUpperCase() !== expectedToken) {
+        throw new Error(
+          lang === 'id'
+            ? 'Token konfirmasi matriks kriptografis tidak sesuai.'
+            : 'Cryptographic matrix confirmation token mismatch.'
+        );
+      }
+      const sig = await sha256Hex(`${user.uid}:${user.email}:${challenge.challengeId}:${Date.now()}`);
+      setClearanceSignature(sig);
       setStep(4);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Verification failed.');
@@ -318,7 +599,7 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
         </div>
       )}
 
-      {/* Layer 1 Confirmation -> Move to Layer 2 */}
+      {/* Layer 1 */}
       {step === 1 && (
         <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-8 space-y-5">
           <h2 className="font-display text-2xl font-semibold">{t.adminRegister.layer1}</h2>
@@ -334,16 +615,15 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
           </div>
           <button
             type="button"
-            disabled={!user.emailVerified}
             onClick={() => setStep(2)}
-            className="px-5 py-2.5 text-xs font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+            className="px-5 py-2.5 text-xs font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] cursor-pointer"
           >
             {lang === 'id' ? 'Lanjut ke Lapis 2' : 'Proceed to Layer 2'}
           </button>
         </div>
       )}
 
-      {/* Layer 2: Master Authorization Key */}
+      {/* Layer 2 */}
       {step === 2 && (
         <form
           onSubmit={handleRequestChallenge}
@@ -395,7 +675,7 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
         </form>
       )}
 
-      {/* Layer 3: TOTP 6-Digit + Cryptographic Matrix Challenge */}
+      {/* Layer 3 */}
       {step === 3 && challenge && (
         <form
           onSubmit={handleVerifyLayer3}
@@ -473,7 +753,7 @@ export const AdminRegisterView: React.FC<AdminRegisterViewProps> = ({
         </form>
       )}
 
-      {/* Layer 4: Institutional Dossier Submission */}
+      {/* Layer 4 */}
       {step === 4 && (
         <form
           onSubmit={handleSubmitDossier}

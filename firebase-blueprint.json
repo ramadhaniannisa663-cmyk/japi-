@@ -155,6 +155,31 @@
         "supervisorEmail", "justification", "clearanceSignature", "challengeId",
         "totpVerified", "masterKeyVerified", "status", "createdAt", "updatedAt"
       ]
+    },
+    "SuperAdminLock": {
+      "title": "SuperAdminLock",
+      "description": "Immutable one-time bootstrap lock recording initial super admin claim.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminName": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "claimed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "adminName", "claimed", "createdAt"]
+    },
+    "AdminEnrollmentConfig": {
+      "title": "AdminEnrollmentConfig",
+      "description": "Salted PBKDF2 hash of institutional master key for admin enrollment.",
+      "type": "object",
+      "properties": {
+        "keyHash": { "type": "string", "minLength": 32, "maxLength": 256 },
+        "salt": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "iterations": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["keyHash", "salt", "iterations", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -181,6 +206,14 @@
     "/adminApplications/{applicantUid}": {
       "schema": { "$ref": "#/entities/AdminApplication" },
       "description": "Multi-layer verified admin enrollment dossiers."
+    },
+    "/system/superAdminLock": {
+      "schema": { "$ref": "#/entities/SuperAdminLock" },
+      "description": "One-time bootstrap lock for claiming the initial super admin account."
+    },
+    "/system/adminEnrollmentConfig": {
+      "schema": { "$ref": "#/entities/AdminEnrollmentConfig" },
+      "description": "Hashed institutional master enrollment key configuration."
     }
   }
 }

@@ -13,6 +13,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -23,11 +24,11 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
-  BOOTSTRAP_SUPER_ADMIN_EMAIL,
   db,
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
+import { hashMasterKeyPBKDF2 } from '../lib/adminCrypto';
 import {
   AdminApplication,
   Book,
@@ -118,18 +119,39 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     if (!user || !isAdmin) return;
     loadAdminCollections();
 
-    user.getIdToken().then(async (token) => {
+    (async () => {
+      let configured = false;
+      let source = 'none';
       try {
+        const token = await user.getIdToken();
         const res = await fetch('/api/admin/enrollment/status', {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (res.ok) {
-          setMasterKeyStatus(await res.json());
+        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+          const data = await res.json();
+          configured = Boolean(data.configured);
+          source = data.source || 'server';
+        }
+      } catch {
+        // ignore if static hosting
+      }
+
+      try {
+        const cfgSnap = await getDoc(doc(db, 'system', 'adminEnrollmentConfig'));
+        if (cfgSnap.exists()) {
+          configured = true;
+          if (source === 'none') source = 'firestore';
         }
       } catch {
         // ignore
       }
-    });
+
+      setMasterKeyStatus({
+        configured,
+        source,
+        isBootstrappedAdmin: true,
+      });
+    })();
   }, [user, isAdmin]);
 
   if (!user || !isAdmin) {
@@ -152,20 +174,40 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     e.preventDefault();
     setMasterKeyMsg('');
     setAdminError('');
+    if (newMasterKey.trim().length < 12) {
+      setAdminError(
+        lang === 'id'
+          ? 'Kunci Master minimal 12 karakter.'
+          : 'Master key must be at least 12 characters.'
+      );
+      return;
+    }
     try {
-      const token = await user.getIdToken();
-      const res = await fetch('/api/admin/enrollment/set-master-key', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ masterKey: newMasterKey }),
+      const hashed = await hashMasterKeyPBKDF2(newMasterKey.trim());
+      await setDoc(doc(db, 'system', 'adminEnrollmentConfig'), {
+        keyHash: hashed.keyHash,
+        salt: hashed.salt,
+        iterations: hashed.iterations,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to configure key.');
+
+      try {
+        const token = await user.getIdToken();
+        await fetch('/api/admin/enrollment/set-master-key', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ masterKey: newMasterKey.trim() }),
+        });
+      } catch {
+        // optional on static hosting
+      }
+
       setMasterKeyStatus((prev) =>
-        prev ? { ...prev, configured: true, source: 'claimed' } : prev
+        prev ? { ...prev, configured: true, source: 'firestore' } : prev
       );
       setNewMasterKey('');
       setMasterKeyMsg(t.adminPortal.masterKeyReady);
@@ -485,7 +527,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
           </div>
 
           {/* Institutional Master Enrollment Key Configurator */}
-          {user.email === BOOTSTRAP_SUPER_ADMIN_EMAIL && masterKeyStatus && (
+          {masterKeyStatus && (
             <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4" />

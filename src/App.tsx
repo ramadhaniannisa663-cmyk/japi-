@@ -3,6 +3,7 @@ import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -45,9 +46,40 @@ import { BookDetailModal } from './components/BookDetailModal';
 import { LoansView } from './components/LoansView';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { AuthModal } from './components/AuthModal';
+import { LoginPortalView } from './components/LoginPortalView';
 import { MemberPortalView } from './components/MemberPortalView';
 import { AdminRegisterView } from './components/AdminRegisterView';
 import { AdminPortalView } from './components/AdminPortalView';
+
+function viewFromPath(pathname: string): AppView {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/login') return 'login';
+  if (clean === '/admin/login') return 'admin-login';
+  if (clean === '/admin/register') return 'admin-register';
+  if (clean === '/admin') return 'admin';
+  if (clean === '/loans') return 'loans';
+  if (clean === '/member') return 'member';
+  return 'catalog';
+}
+
+function pathForView(view: AppView): string {
+  switch (view) {
+    case 'login':
+      return '/login';
+    case 'admin-login':
+      return '/admin/login';
+    case 'admin-register':
+      return '/admin/register';
+    case 'admin':
+      return '/admin';
+    case 'loans':
+      return '/loans';
+    case 'member':
+      return '/member';
+    default:
+      return '/';
+  }
+}
 
 function LibraryApp() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -59,7 +91,9 @@ function LibraryApp() {
     return saved === 'light' || saved === 'black' || saved === 'navy' ? saved : 'navy';
   });
 
-  const [activeView, setActiveView] = useState<AppView>('catalog');
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    typeof window !== 'undefined' ? viewFromPath(window.location.pathname) : 'catalog'
+  );
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -102,6 +136,30 @@ function LibraryApp() {
     document.documentElement.lang = lang;
     localStorage.setItem('aksara_lang', lang);
   }, [lang]);
+
+  const navigateView = useCallback((view: AppView) => {
+    setActiveView(view);
+    if (typeof window !== 'undefined') {
+      const targetPath = pathForView(view);
+      if (window.location.pathname !== targetPath) {
+        try {
+          window.history.pushState(null, '', targetPath);
+        } catch {
+          // ignore sandbox history restriction
+        }
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePop = () => {
+      setActiveView(viewFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePop);
+    return () => window.removeEventListener('popstate', handlePop);
+  }, []);
 
   // Initial Firestore connectivity test
   useEffect(() => {
@@ -187,7 +245,7 @@ function LibraryApp() {
     }
   }, []);
 
-  // Auth Readiness Gate
+  // Auth Readiness Gate (non-blocking verification: users enter immediately and can verify email in profile)
   const syncAuthenticatedUser = useCallback(
     async (currentUser: User | null) => {
       setUser(currentUser);
@@ -198,18 +256,6 @@ function LibraryApp() {
         setNotifications([]);
         setNeedsEmailVerification(false);
         setNeedsProfileCompletion(false);
-        setAuthReady(true);
-        return;
-      }
-
-      if (!currentUser.emailVerified) {
-        setIsAdmin(false);
-        setMember(null);
-        setLoans([]);
-        setNotifications([]);
-        setNeedsEmailVerification(true);
-        setNeedsProfileCompletion(false);
-        setAuthModalOpen(true);
         setAuthReady(true);
         return;
       }
@@ -235,52 +281,73 @@ function LibraryApp() {
           setAuthModalOpen(false);
           await loadMemberLoans(currentUser.uid);
         } else {
-          // Check if pending profile was saved during Email/Username registration
+          // Check pending profile from email/username signup or auto-provision cleanly
           const pendingKey = `aksara_pending_profile_${currentUser.uid}`;
           const pendingRaw = localStorage.getItem(pendingKey);
+          let username = '';
+          let fullName = currentUser.displayName || '';
+          let phone = '';
+          let institution = '';
+
           if (pendingRaw) {
             try {
               const pending = JSON.parse(pendingRaw) as {
                 username: string;
                 fullName: string;
-                phone: string;
-                institution: string;
+                phone?: string;
+                institution?: string;
               };
-              const memberCode = `AX-${new Date().getFullYear()}-${String(
-                Math.floor(1000 + Math.random() * 9000)
-              )}`;
-              await setDoc(doc(db, 'members', currentUser.uid), {
-                uid: currentUser.uid,
-                username: pending.username,
-                memberCode,
-                fullName: pending.fullName,
-                email: currentUser.email || '',
-                phone: pending.phone || '',
-                institution: pending.institution || '',
-                membershipTier: 'standard',
-                status: 'active',
-                preferredLang: lang,
-                activeLoansCount: 0,
-                totalBorrowedCount: 0,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              localStorage.removeItem(pendingKey);
-              const createdSnap = await getDoc(doc(db, 'members', currentUser.uid));
-              if (createdSnap.exists()) {
-                setMember(createdSnap.data() as Member);
-                setNeedsProfileCompletion(false);
-                setAuthModalOpen(false);
-                await loadMemberLoans(currentUser.uid);
-                return;
-              }
+              username = pending.username || '';
+              fullName = pending.fullName || fullName;
+              phone = pending.phone || '';
+              institution = pending.institution || '';
             } catch {
-              // fall through to manual completion form
+              // ignore malformed storage
             }
           }
-          setMember(null);
-          setNeedsProfileCompletion(true);
-          setAuthModalOpen(true);
+
+          if (!username && currentUser.email) {
+            const rawPrefix = currentUser.email
+              .split('@')[0]
+              .replace(/[^a-zA-Z0-9_.-]/g, '')
+              .slice(0, 24);
+            username = rawPrefix.length >= 3 ? rawPrefix : `user_${currentUser.uid.slice(0, 6)}`;
+          }
+          if (!fullName || fullName.trim().length < 2) {
+            fullName = username || 'Pemustaka Aksara';
+          }
+
+          const memberCode = `AX-${new Date().getFullYear()}-${String(
+            Math.floor(1000 + Math.random() * 9000)
+          )}`;
+          await setDoc(doc(db, 'members', currentUser.uid), {
+            uid: currentUser.uid,
+            username,
+            memberCode,
+            fullName: fullName.trim(),
+            email: currentUser.email || '',
+            phone,
+            institution,
+            membershipTier: 'standard',
+            status: 'active',
+            preferredLang: lang,
+            activeLoansCount: 0,
+            totalBorrowedCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          localStorage.removeItem(pendingKey);
+
+          const createdSnap = await getDoc(doc(db, 'members', currentUser.uid));
+          if (createdSnap.exists()) {
+            setMember(createdSnap.data() as Member);
+            setNeedsProfileCompletion(false);
+            setAuthModalOpen(false);
+            await loadMemberLoans(currentUser.uid);
+          } else {
+            setMember(null);
+            setNeedsProfileCompletion(true);
+          }
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.GET, `members/${currentUser.uid}`);
@@ -427,8 +494,8 @@ function LibraryApp() {
     fullName: string;
     email: string;
     password: string;
-    phone: string;
-    institution: string;
+    phone?: string;
+    institution?: string;
   }) => {
     const cred = await createUserWithEmailAndPassword(auth, data.email, data.password);
     await updateProfile(cred.user, { displayName: data.fullName });
@@ -437,12 +504,40 @@ function LibraryApp() {
       JSON.stringify({
         username: data.username,
         fullName: data.fullName,
-        phone: data.phone,
-        institution: data.institution,
+        phone: data.phone || '',
+        institution: data.institution || '',
       })
     );
-    await sendEmailVerification(cred.user);
-    setNeedsEmailVerification(true);
+    const memberCode = `AX-${new Date().getFullYear()}-${String(
+      Math.floor(1000 + Math.random() * 9000)
+    )}`;
+    await setDoc(doc(db, 'members', cred.user.uid), {
+      uid: cred.user.uid,
+      username: data.username,
+      memberCode,
+      fullName: data.fullName,
+      email: cred.user.email || data.email,
+      phone: data.phone || '',
+      institution: data.institution || '',
+      membershipTier: 'standard',
+      status: 'active',
+      preferredLang: lang,
+      activeLoansCount: 0,
+      totalBorrowedCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    localStorage.removeItem(`aksara_pending_profile_${cred.user.uid}`);
+    try {
+      await sendEmailVerification(cred.user);
+    } catch {
+      // Non-blocking: user can resend anytime from Member Profile
+    }
+    await syncAuthenticatedUser(cred.user);
+  };
+
+  const handlePasswordReset = async (email: string) => {
+    await sendPasswordResetEmail(auth, email);
   };
 
   const handleRefreshVerification = async (): Promise<boolean> => {
@@ -463,7 +558,7 @@ function LibraryApp() {
 
   const handleSignOut = async () => {
     await signOut(auth);
-    setActiveView('catalog');
+    navigateView('catalog');
   };
 
   const handleCompleteMemberProfile = async (data: {
@@ -704,11 +799,11 @@ function LibraryApp() {
       <Header
         lang={lang}
         activeView={activeView}
-        onNavigate={setActiveView}
+        onNavigate={navigateView}
         isSignedIn={Boolean(user)}
         isAdmin={isAdmin}
         userDisplayName={member?.fullName || user?.displayName || user?.email || ''}
-        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenAuth={() => navigateView('login')}
         onSignOut={handleSignOut}
       />
 
@@ -722,7 +817,7 @@ function LibraryApp() {
         onOpenNotifications={() => setNotificationsOpen(true)}
         isSignedIn={Boolean(user)}
         isAdmin={isAdmin}
-        onOpenAdminRegister={() => setActiveView('admin-register')}
+        onOpenAdminRegister={() => navigateView('admin-login')}
       />
 
       {/* Actionable Return Reminder Banner when user has due-soon or overdue books */}
@@ -738,7 +833,7 @@ function LibraryApp() {
             </div>
             <button
               type="button"
-              onClick={() => setActiveView('loans')}
+              onClick={() => navigateView('loans')}
               className="font-semibold underline text-[var(--text-primary)] cursor-pointer"
             >
               {t.notifications.viewLoans}
@@ -760,6 +855,31 @@ function LibraryApp() {
           />
         )}
 
+        {(activeView === 'login' || activeView === 'admin-login') && (
+          <LoginPortalView
+            mode={activeView}
+            lang={lang}
+            user={user}
+            isAdmin={isAdmin}
+            member={member}
+            onEmailSignIn={handleEmailSignIn}
+            onEmailRegister={handleEmailRegister}
+            onGoogleSignIn={handleGoogleSignIn}
+            onPasswordReset={handlePasswordReset}
+            onSignOut={handleSignOut}
+            onSwitchMode={(m) => navigateView(m)}
+            onGoAdminRegister={() => navigateView('admin-register')}
+            onGoAdminPortal={() => navigateView('admin')}
+            onGoCatalog={() => navigateView('catalog')}
+            onSuperAdminClaimed={async () => {
+              setIsAdmin(true);
+              if (auth.currentUser) {
+                await syncAuthenticatedUser(auth.currentUser);
+              }
+            }}
+          />
+        )}
+
         {activeView === 'loans' && (
           <LoansView
             lang={lang}
@@ -768,8 +888,8 @@ function LibraryApp() {
             loading={loansLoading}
             onReturnLoan={handleReturnLoan}
             onRenewLoan={handleRenewLoan}
-            onBrowseCatalog={() => setActiveView('catalog')}
-            onOpenAuth={() => setAuthModalOpen(true)}
+            onBrowseCatalog={() => navigateView('catalog')}
+            onOpenAuth={() => navigateView('login')}
           />
         )}
 
@@ -777,9 +897,12 @@ function LibraryApp() {
           <MemberPortalView
             lang={lang}
             isSignedIn={Boolean(user)}
+            emailVerified={Boolean(user?.emailVerified)}
             member={member}
             onUpdateProfile={handleUpdateMemberProfile}
-            onOpenAuth={() => setAuthModalOpen(true)}
+            onResendVerification={handleResendVerification}
+            onRefreshVerification={handleRefreshVerification}
+            onOpenAuth={() => navigateView('login')}
           />
         )}
 
@@ -788,8 +911,12 @@ function LibraryApp() {
             lang={lang}
             user={user}
             isAdmin={isAdmin}
-            onOpenAuth={() => setAuthModalOpen(true)}
-            onGoAdminPortal={() => setActiveView('admin')}
+            onOpenAuth={() => navigateView('admin-login')}
+            onGoAdminPortal={() => navigateView('admin')}
+            onSuperAdminClaimed={() => {
+              setIsAdmin(true);
+              navigateView('admin');
+            }}
           />
         )}
 
@@ -813,24 +940,24 @@ function LibraryApp() {
           <div className="flex flex-wrap items-center gap-6">
             <button
               type="button"
-              onClick={() => setActiveView('catalog')}
+              onClick={() => navigateView('catalog')}
               className="hover:text-[var(--text-primary)] cursor-pointer"
             >
               {t.nav.catalog}
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('loans')}
+              onClick={() => navigateView('loans')}
               className="hover:text-[var(--text-primary)] cursor-pointer"
             >
               {t.nav.loans}
             </button>
             <button
               type="button"
-              onClick={() => setActiveView(isAdmin ? 'admin' : 'admin-register')}
+              onClick={() => navigateView(isAdmin ? 'admin' : 'admin-login')}
               className="hover:text-[var(--text-primary)] cursor-pointer"
             >
-              {t.nav.admin}
+              {isAdmin ? t.nav.admin : t.portal.adminLoginLink}
             </button>
           </div>
         </div>
@@ -845,7 +972,7 @@ function LibraryApp() {
         isPreviewMode={isPreviewMode}
         onClose={() => setSelectedBook(null)}
         onBorrow={handleBorrowBook}
-        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenAuth={() => navigateView('login')}
       />
 
       <NotificationsDrawer
@@ -872,7 +999,7 @@ function LibraryApp() {
         onResendVerification={handleResendVerification}
         onCompleteMemberProfile={handleCompleteMemberProfile}
         onSwitchAccount={handleSignOut}
-        onGoAdminRegister={() => setActiveView('admin-register')}
+        onGoAdminRegister={() => navigateView('admin-login')}
       />
     </div>
   );

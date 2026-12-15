@@ -41,17 +41,17 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isEmailVerified() && (
-        isBootstrappedSuperAdmin() ||
+      return isBootstrappedSuperAdmin() || (
+        isSignedIn() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
     function isSuperAdmin() {
-      return isEmailVerified() && (
-        isBootstrappedSuperAdmin() ||
-        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin')
+      return isBootstrappedSuperAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
       );
     }
 
@@ -219,6 +219,25 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidSuperAdminLock(data) {
+      return data.keys().hasAll(['uid', 'adminName', 'claimed', 'createdAt']) &&
+      data.keys().hasOnly(['uid', 'adminName', 'claimed', 'createdAt']) &&
+      isValidId(data.uid) &&
+      data.adminName is string && data.adminName.size() >= 2 && data.adminName.size() <= 64 &&
+      data.claimed == true &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidEnrollmentConfig(data) {
+      return data.keys().hasAll(['keyHash', 'salt', 'iterations', 'updatedBy', 'updatedAt']) &&
+      data.keys().hasOnly(['keyHash', 'salt', 'iterations', 'updatedBy', 'updatedAt']) &&
+      data.keyHash is string && data.keyHash.size() >= 32 && data.keyHash.size() <= 256 &&
+      data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128 &&
+      data.iterations is int && data.iterations >= 10000 && data.iterations <= 500000 &&
+      isValidId(data.updatedBy) &&
+      data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. Books Catalog
@@ -235,7 +254,7 @@ service cloud.firestore {
                     incoming().updatedAt == request.time && (
                       isAdmin() ||
                       (
-                        isEmailVerified() &&
+                        isSignedIn() &&
                         exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
                         get(/databases/$(database)/documents/members/$(request.auth.uid)).data.status == 'active' &&
                         incoming().diff(existing()).affectedKeys().hasOnly(['availableCopies', 'borrowCount', 'updatedAt']) &&
@@ -256,7 +275,7 @@ service cloud.firestore {
     match /members/{memberId} {
       allow get: if isValidId(memberId) && (isOwner(memberId) || isAdmin());
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if isValidId(memberId) && isEmailVerified() && isOwner(memberId) &&
+      allow create: if isValidId(memberId) && isSignedIn() && isOwner(memberId) &&
                     isValidMember(incoming()) &&
                     incoming().uid == request.auth.uid &&
                     incoming().email == request.auth.token.email &&
@@ -266,7 +285,7 @@ service cloud.firestore {
                     incoming().totalBorrowedCount == 0 &&
                     incoming().createdAt == request.time &&
                     incoming().updatedAt == request.time;
-      allow update: if isValidId(memberId) && isEmailVerified() && isValidMember(incoming()) &&
+      allow update: if isValidId(memberId) && isSignedIn() && isValidMember(incoming()) &&
                     incoming().uid == existing().uid &&
                     incoming().memberCode == existing().memberCode &&
                     incoming().email == existing().email &&
@@ -297,7 +316,7 @@ service cloud.firestore {
     match /loans/{loanId} {
       allow get: if isValidId(loanId) && isSignedIn() && (existing().memberId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
-      allow create: if isValidId(loanId) && isEmailVerified() && isValidLoan(incoming()) &&
+      allow create: if isValidId(loanId) && isSignedIn() && isValidLoan(incoming()) &&
                     incoming().id == loanId &&
                     incoming().memberId == request.auth.uid &&
                     incoming().status == 'borrowed' &&
@@ -312,7 +331,7 @@ service cloud.firestore {
                     get(/databases/$(database)/documents/members/$(request.auth.uid)).data.status == 'active' &&
                     getAfter(/databases/$(database)/documents/books/$(incoming().bookId)).data.availableCopies ==
                       get(/databases/$(database)/documents/books/$(incoming().bookId)).data.availableCopies - 1;
-      allow update: if isValidId(loanId) && isEmailVerified() && isValidLoan(incoming()) &&
+      allow update: if isValidId(loanId) && isSignedIn() && isValidLoan(incoming()) &&
                     incoming().id == existing().id &&
                     incoming().loanCode == existing().loanCode &&
                     incoming().bookId == existing().bookId &&
@@ -359,11 +378,11 @@ service cloud.firestore {
     match /notifications/{notifId} {
       allow get: if isValidId(notifId) && isSignedIn() && (existing().memberId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.memberId == request.auth.uid || isAdmin());
-      allow create: if isValidId(notifId) && isEmailVerified() && isValidNotification(incoming()) &&
+      allow create: if isValidId(notifId) && isSignedIn() && isValidNotification(incoming()) &&
                     incoming().id == notifId &&
                     (incoming().memberId == request.auth.uid || isAdmin()) &&
                     incoming().createdAt == request.time;
-      allow update: if isValidId(notifId) && isEmailVerified() && isValidNotification(incoming()) &&
+      allow update: if isValidId(notifId) && isSignedIn() && isValidNotification(incoming()) &&
                     incoming().id == existing().id &&
                     incoming().memberId == existing().memberId &&
                     incoming().createdAt == existing().createdAt &&
@@ -379,9 +398,18 @@ service cloud.firestore {
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isSignedIn() && (request.auth.uid == adminId || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(adminId) && isSuperAdmin() && isValidAdmin(incoming()) &&
+      allow create: if isValidId(adminId) && isValidAdmin(incoming()) &&
                     incoming().uid == adminId &&
-                    incoming().createdAt == request.time;
+                    incoming().createdAt == request.time && (
+                      isSuperAdmin() ||
+                      (
+                        isSignedIn() &&
+                        request.auth.uid == adminId &&
+                        incoming().role == 'super_admin' &&
+                        !exists(/databases/$(database)/documents/system/superAdminLock) &&
+                        existsAfter(/databases/$(database)/documents/system/superAdminLock)
+                      )
+                    );
       allow update: if isValidId(adminId) && isSuperAdmin() && isValidAdmin(incoming()) &&
                     incoming().uid == existing().uid &&
                     incoming().createdAt == existing().createdAt;
@@ -392,7 +420,7 @@ service cloud.firestore {
     match /adminApplications/{applicantUid} {
       allow get: if isValidId(applicantUid) && isSignedIn() && (request.auth.uid == applicantUid || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(applicantUid) && isEmailVerified() && isOwner(applicantUid) &&
+      allow create: if isValidId(applicantUid) && isSignedIn() && isOwner(applicantUid) &&
                     isValidAdminApplication(incoming()) &&
                     incoming().uid == request.auth.uid &&
                     incoming().email == request.auth.token.email &&
@@ -409,6 +437,37 @@ service cloud.firestore {
                     incoming().updatedAt == request.time &&
                     incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
       allow delete: if isValidId(applicantUid) && isAdmin();
+    }
+
+    // 7. System Locks & Enrollment Key Configuration
+    match /system/superAdminLock {
+      allow get: if isSignedIn();
+      allow create: if isSignedIn() &&
+                    !exists(/databases/$(database)/documents/system/superAdminLock) &&
+                    isValidSuperAdminLock(incoming()) &&
+                    incoming().uid == request.auth.uid &&
+                    incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /system/adminEnrollmentConfig {
+      allow get: if isSignedIn();
+      allow create: if isValidEnrollmentConfig(incoming()) &&
+                    incoming().updatedBy == request.auth.uid &&
+                    incoming().updatedAt == request.time && (
+                      isSuperAdmin() ||
+                      (
+                        isSignedIn() &&
+                        !exists(/databases/$(database)/documents/system/superAdminLock) &&
+                        existsAfter(/databases/$(database)/documents/system/superAdminLock) &&
+                        existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid))
+                      )
+                    );
+      allow update: if isSuperAdmin() &&
+                    isValidEnrollmentConfig(incoming()) &&
+                    incoming().updatedBy == request.auth.uid &&
+                    incoming().updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }

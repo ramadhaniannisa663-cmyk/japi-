@@ -114,7 +114,7 @@ export const UtilityToolbar: React.FC<UtilityToolbarProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{t.actions.registerAdmin}</span>
+              <span>{t.portal.adminLoginLink}</span>
             </button>
           )}
 

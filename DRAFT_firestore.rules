@@ -219,6 +219,25 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidSuperAdminLock(data) {
+      return data.keys().hasAll(['uid', 'adminName', 'claimed', 'createdAt']) &&
+      data.keys().hasOnly(['uid', 'adminName', 'claimed', 'createdAt']) &&
+      isValidId(data.uid) &&
+      data.adminName is string && data.adminName.size() >= 2 && data.adminName.size() <= 64 &&
+      data.claimed == true &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidEnrollmentConfig(data) {
+      return data.keys().hasAll(['keyHash', 'salt', 'iterations', 'updatedBy', 'updatedAt']) &&
+      data.keys().hasOnly(['keyHash', 'salt', 'iterations', 'updatedBy', 'updatedAt']) &&
+      data.keyHash is string && data.keyHash.size() >= 32 && data.keyHash.size() <= 256 &&
+      data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128 &&
+      data.iterations is int && data.iterations >= 10000 && data.iterations <= 500000 &&
+      isValidId(data.updatedBy) &&
+      data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // 1. Books Catalog
@@ -369,9 +388,18 @@ service cloud.firestore {
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isSignedIn() && (request.auth.uid == adminId || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(adminId) && isSuperAdmin() && isValidAdmin(incoming()) &&
+      allow create: if isValidId(adminId) && isValidAdmin(incoming()) &&
                     incoming().uid == adminId &&
-                    incoming().createdAt == request.time;
+                    incoming().createdAt == request.time && (
+                      isSuperAdmin() ||
+                      (
+                        isEmailVerified() &&
+                        request.auth.uid == adminId &&
+                        incoming().role == 'super_admin' &&
+                        !exists(/databases/$(database)/documents/system/superAdminLock) &&
+                        existsAfter(/databases/$(database)/documents/system/superAdminLock)
+                      )
+                    );
       allow update: if isValidId(adminId) && isSuperAdmin() && isValidAdmin(incoming()) &&
                     incoming().uid == existing().uid &&
                     incoming().createdAt == existing().createdAt;
@@ -399,6 +427,26 @@ service cloud.firestore {
                     incoming().updatedAt == request.time &&
                     incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
       allow delete: if isValidId(applicantUid) && isAdmin();
+    }
+
+    // 7. System Locks & Enrollment Key Configuration
+    match /system/superAdminLock {
+      allow get: if isSignedIn();
+      allow create: if isEmailVerified() &&
+                    !exists(/databases/$(database)/documents/system/superAdminLock) &&
+                    isValidSuperAdminLock(incoming()) &&
+                    incoming().uid == request.auth.uid &&
+                    incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /system/adminEnrollmentConfig {
+      allow get: if isEmailVerified();
+      allow create, update: if isSuperAdmin() &&
+                            isValidEnrollmentConfig(incoming()) &&
+                            incoming().updatedBy == request.auth.uid &&
+                            incoming().updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }

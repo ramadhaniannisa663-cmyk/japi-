@@ -3,7 +3,14 @@ import { Menu, X } from 'lucide-react';
 import { Lang } from '../types/library';
 import { getCopy } from '../i18n/translations';
 
-export type AppView = 'catalog' | 'loans' | 'member' | 'admin' | 'admin-register';
+export type AppView =
+  | 'catalog'
+  | 'loans'
+  | 'member'
+  | 'admin'
+  | 'admin-register'
+  | 'login'
+  | 'admin-login';
 
 interface HeaderProps {
   lang: Lang;
@@ -33,7 +40,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'catalog', label: t.nav.catalog },
     { id: 'loans', label: t.nav.loans },
     { id: 'member', label: t.nav.member },
-    { id: isAdmin ? 'admin' : 'admin-register', label: t.nav.admin },
+    { id: isAdmin ? 'admin' : 'admin-login', label: t.nav.admin },
   ];
 
   const handleNav = (view: AppView) => {
@@ -61,7 +68,8 @@ export const Header: React.FC<HeaderProps> = ({
           {navItems.map((item) => {
             const isActive =
               activeView === item.id ||
-              (item.id === 'admin-register' && activeView === 'admin');
+              (item.id === 'admin-login' &&
+                (activeView === 'admin' || activeView === 'admin-register'));
             return (
               <button
                 key={item.id}
