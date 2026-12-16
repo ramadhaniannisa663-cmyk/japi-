@@ -4,9 +4,11 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ImagePlus,
   KeyRound,
   Lock,
   Plus,
+  RotateCcw,
   Trash2,
   User as UserIcon,
   X,
@@ -44,6 +46,16 @@ import {
 } from '../types/library';
 import { CATEGORY_LABELS, getCopy } from '../i18n/translations';
 import { ProfileAvatar, resizeAvatarFile } from './ProfileAvatar';
+import {
+  BookCover,
+  COVER_VARIANT_OPTIONS,
+  CoverAdjustConfig,
+  DEFAULT_COVER_ADJUST,
+  formatCoverAdjust,
+  isSafeCoverSrc,
+  parseCoverAdjust,
+  resizeBookCoverFile,
+} from './BookCover';
 import { AccountSecuritySection, EmailChangeResult } from './AccountSecuritySection';
 import { DeleteAccountSection } from './DeleteAccountSection';
 
@@ -138,6 +150,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [masterKeyMsg, setMasterKeyMsg] = useState('');
 
   // Book Editor Modal
+  const coverFileInputRef = useRef<HTMLInputElement>(null);
   const [bookModalOpen, setBookModalOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [bookForm, setBookForm] = useState({
@@ -155,8 +168,11 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     synopsisEn: '',
     totalCopies: 3,
     availableCopies: 3,
+    coverImage: '',
     coverVariant: 'navy-grid',
+    coverAdjust: formatCoverAdjust(DEFAULT_COVER_ADJUST),
   });
+  const [coverError, setCoverError] = useState('');
   const [savingBook, setSavingBook] = useState(false);
   const [adminError, setAdminError] = useState('');
 
@@ -289,6 +305,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
 
   const openAddBook = () => {
     setEditingBook(null);
+    setCoverError('');
     setBookForm({
       title: '',
       titleEn: '',
@@ -304,13 +321,16 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       synopsisEn: '',
       totalCopies: 4,
       availableCopies: 4,
+      coverImage: '',
       coverVariant: 'navy-grid',
+      coverAdjust: formatCoverAdjust(DEFAULT_COVER_ADJUST),
     });
     setBookModalOpen(true);
   };
 
   const openEditBook = (book: Book) => {
     setEditingBook(book);
+    setCoverError('');
     setBookForm({
       title: book.title,
       titleEn: book.titleEn,
@@ -326,15 +346,58 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       synopsisEn: book.synopsisEn,
       totalCopies: book.totalCopies,
       availableCopies: book.availableCopies,
+      coverImage: book.coverImage || '',
       coverVariant: book.coverVariant || 'navy-grid',
+      coverAdjust: book.coverAdjust || formatCoverAdjust(DEFAULT_COVER_ADJUST),
     });
     setBookModalOpen(true);
   };
 
+  const currentCoverAdjust = parseCoverAdjust(bookForm.coverAdjust);
+
+  const updateCoverAdjust = (patch: Partial<CoverAdjustConfig>) => {
+    setBookForm((prev) => ({
+      ...prev,
+      coverAdjust: formatCoverAdjust({
+        ...parseCoverAdjust(prev.coverAdjust),
+        ...patch,
+      }),
+    }));
+  };
+
+  const handleCoverFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCoverError('');
+    try {
+      const dataUrl = await resizeBookCoverFile(file);
+      setBookForm((prev) => ({
+        ...prev,
+        coverImage: dataUrl,
+        coverAdjust: formatCoverAdjust(DEFAULT_COVER_ADJUST),
+      }));
+    } catch (error) {
+      setCoverError(error instanceof Error ? error.message : 'Gagal memproses gambar sampul.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const handleSaveBook = async (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedCover = bookForm.coverImage.trim();
+    if (trimmedCover && !isSafeCoverSrc(trimmedCover)) {
+      setCoverError(
+        lang === 'id'
+          ? 'URL gambar harus diawali https:// atau unggah berkas gambar JPG/PNG/WebP.'
+          : 'Cover URL must start with https:// or be an uploaded JPG/PNG/WebP image.'
+      );
+      return;
+    }
+
     setSavingBook(true);
     setAdminError('');
+    setCoverError('');
     const bookId = editingBook
       ? editingBook.id
       : `bk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -342,6 +405,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
       if (editingBook) {
         await updateDoc(doc(db, 'books', bookId), {
           ...bookForm,
+          coverImage: trimmedCover,
+          coverAdjust: bookForm.coverAdjust,
           totalCopies: Number(bookForm.totalCopies),
           availableCopies: Math.min(Number(bookForm.availableCopies), Number(bookForm.totalCopies)),
           publishedYear: Number(bookForm.publishedYear),
@@ -352,11 +417,12 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         await setDoc(doc(db, 'books', bookId), {
           id: bookId,
           ...bookForm,
+          coverImage: trimmedCover,
+          coverAdjust: bookForm.coverAdjust,
           totalCopies: Number(bookForm.totalCopies),
           availableCopies: Number(bookForm.availableCopies),
           publishedYear: Number(bookForm.publishedYear),
           pages: Number(bookForm.pages),
-          coverImage: '',
           borrowCount: 0,
           isPublished: true,
           createdAt: serverTimestamp(),
@@ -744,7 +810,16 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                   <tr key={book.id} className="hover:bg-[var(--bg-elevated)]/60">
                     <td className="py-3 px-4 font-mono-tabular whitespace-nowrap">{book.callNumber}</td>
                     <td className="py-3 px-4 font-medium text-[var(--text-primary)]">
-                      {lang === 'en' ? book.titleEn : book.title}
+                      <div className="flex items-center gap-3">
+                        <BookCover
+                          book={book}
+                          lang={lang}
+                          className="w-8 h-11 rounded border border-[var(--border-hairline)] shrink-0"
+                        />
+                        <span className="line-clamp-2">
+                          {lang === 'en' ? book.titleEn : book.title}
+                        </span>
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-[var(--text-secondary)]">{book.author}</td>
                     <td className="py-3 px-4 text-[var(--text-secondary)]">
@@ -1218,7 +1293,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
         >
           <form
             onSubmit={handleSaveBook}
-            className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6 sm:p-8 space-y-4"
+            className="relative w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-6 sm:p-8 space-y-6"
           >
             <button
               type="button"
@@ -1230,6 +1305,229 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             <h2 className="font-display text-2xl font-semibold">
               {editingBook ? t.adminPortal.editBook : t.adminPortal.addBook}
             </h2>
+
+            {/* Interactive Cover Upload & Adjust Studio */}
+            <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row gap-5 items-start">
+                {/* Live 3:4 Cover Preview */}
+                <div className="shrink-0 mx-auto sm:mx-0 space-y-1.5">
+                  <p className="text-[11px] font-medium text-[var(--text-muted)] text-center sm:text-left">
+                    {lang === 'id' ? 'Pratinjau Sampul (3:4)' : 'Cover Preview (3:4)'}
+                  </p>
+                  <BookCover
+                    book={{
+                      title: bookForm.title || (lang === 'id' ? 'Judul Koleksi Baru' : 'New Book Title'),
+                      titleEn: bookForm.titleEn || bookForm.title || 'New Book Title',
+                      author: bookForm.author || (lang === 'id' ? 'Nama Penulis' : 'Author Name'),
+                      callNumber: bookForm.callNumber || '001.1 AKS',
+                      category: bookForm.category,
+                      coverImage: bookForm.coverImage,
+                      coverVariant: bookForm.coverVariant,
+                      coverAdjust: bookForm.coverAdjust,
+                      publishedYear: Number(bookForm.publishedYear) || 2026,
+                    }}
+                    lang={lang}
+                    className="w-36 aspect-[3/4] rounded border border-[var(--border-hairline)]"
+                  />
+                </div>
+
+                {/* Upload, URL, & Adjust Controls */}
+                <div className="flex-1 w-full space-y-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {lang === 'id' ? 'Sampul Koleksi (Add & Adjust Cover)' : 'Book Cover (Add & Adjust)'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={coverFileInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleCoverFileSelect}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => coverFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] font-medium cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        <span>{lang === 'id' ? 'Unggah Cover' : 'Upload Cover'}</span>
+                      </button>
+                      {bookForm.coverImage && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCoverError('');
+                            setBookForm((prev) => ({
+                              ...prev,
+                              coverImage: '',
+                              coverAdjust: formatCoverAdjust(DEFAULT_COVER_ADJUST),
+                            }));
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-red-500/35 text-red-600 dark:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{lang === 'id' ? 'Hapus' : 'Remove'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {coverError && (
+                    <p className="text-xs text-red-600 dark:text-red-400 border border-red-500/30 bg-red-500/10 rounded px-2.5 py-1.5">
+                      {coverError}
+                    </p>
+                  )}
+
+                  <div>
+                    <label className="block mb-1 text-[11px] text-[var(--text-secondary)]">
+                      {lang === 'id'
+                        ? 'Atau tempel tautan gambar sampul (opsional)'
+                        : 'Or paste cover image URL (optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={bookForm.coverImage.startsWith('data:image/') ? '' : bookForm.coverImage}
+                      onChange={(e) => {
+                        setCoverError('');
+                        setBookForm({ ...bookForm, coverImage: e.target.value });
+                      }}
+                      placeholder={
+                        bookForm.coverImage.startsWith('data:image/')
+                          ? lang === 'id'
+                            ? '[Gambar sampul terunggah — gunakan kontrol di bawah untuk menyesuaikan]'
+                            : '[Uploaded cover image — use controls below to adjust]'
+                          : 'https://example.com/cover.jpg'
+                      }
+                      className="w-full px-3 py-2 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+                    />
+                  </div>
+
+                  {/* Adjust Controls when a custom cover image is present */}
+                  {bookForm.coverImage ? (
+                    <div className="pt-2 border-t border-[var(--border-hairline)] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="inline-flex p-0.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+                          <button
+                            type="button"
+                            onClick={() => updateCoverAdjust({ fit: 'cover' })}
+                            className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                              currentCoverAdjust.fit === 'cover'
+                                ? 'bg-[var(--accent-bg)] text-[var(--accent-fg)]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {lang === 'id' ? 'Isi Penuh (Cover)' : 'Fill (Cover)'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateCoverAdjust({ fit: 'contain' })}
+                            className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                              currentCoverAdjust.fit === 'contain'
+                                ? 'bg-[var(--accent-bg)] text-[var(--accent-fg)]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {lang === 'id' ? 'Utuh (Contain)' : 'Fit (Contain)'}
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => updateCoverAdjust(DEFAULT_COVER_ADJUST)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[11px] hover:bg-[var(--bg-elevated)] cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{lang === 'id' ? 'Reset Posisi' : 'Reset'}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1">
+                            <span>Zoom</span>
+                            <span className="font-mono-tabular">{currentCoverAdjust.zoom}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={80}
+                            max={220}
+                            step={5}
+                            value={currentCoverAdjust.zoom}
+                            onChange={(e) => updateCoverAdjust({ zoom: Number(e.target.value) })}
+                            className="w-full accent-[var(--text-primary)] cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1">
+                            <span>{lang === 'id' ? 'Geser Kiri-Kanan' : 'Horizontal (X)'}</span>
+                            <span className="font-mono-tabular">{currentCoverAdjust.x}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={currentCoverAdjust.x}
+                            onChange={(e) => updateCoverAdjust({ x: Number(e.target.value) })}
+                            className="w-full accent-[var(--text-primary)] cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-[11px] text-[var(--text-secondary)] mb-1">
+                            <span>{lang === 'id' ? 'Geser Atas-Bawah' : 'Vertical (Y)'}</span>
+                            <span className="font-mono-tabular">{currentCoverAdjust.y}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={currentCoverAdjust.y}
+                            onChange={(e) => updateCoverAdjust({ y: Number(e.target.value) })}
+                            className="w-full accent-[var(--text-primary)] cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    /* Monotone Editorial Cover Variant Selector */
+                    <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
+                      <p className="text-[11px] text-[var(--text-secondary)]">
+                        {lang === 'id'
+                          ? 'Atau pilih tema & motif sampul editorial bawaan:'
+                          : 'Or choose a monotone editorial cover style:'}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {COVER_VARIANT_OPTIONS.map((variant) => {
+                          const selected = bookForm.coverVariant === variant.id;
+                          return (
+                            <button
+                              key={variant.id}
+                              type="button"
+                              onClick={() =>
+                                setBookForm((prev) => ({ ...prev, coverVariant: variant.id }))
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] cursor-pointer ${
+                                selected
+                                  ? 'border-[var(--text-primary)] bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)]'
+                                  : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)]/50 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs border border-white/25 shrink-0"
+                                style={{ backgroundColor: variant.bg }}
+                              />
+                              <span>{lang === 'en' ? variant.labelEn : variant.labelId}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div>

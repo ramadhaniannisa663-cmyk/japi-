@@ -27,6 +27,7 @@ export interface Book {
   synopsisEn: string;
   coverImage: string;
   coverVariant: string;
+  coverAdjust?: string;
   totalCopies: number;
   availableCopies: number;
   borrowCount: number;
