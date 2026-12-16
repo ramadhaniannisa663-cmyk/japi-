@@ -290,13 +290,13 @@ service cloud.firestore {
       allow update: if isValidId(memberId) && isSignedIn() && isValidMember(incoming()) &&
                     incoming().uid == existing().uid &&
                     incoming().memberCode == existing().memberCode &&
-                    incoming().email == existing().email &&
+                    (incoming().email == existing().email || (isOwner(memberId) && incoming().email == request.auth.token.email)) &&
                     incoming().createdAt == existing().createdAt &&
                     incoming().updatedAt == request.time && (
                       isAdmin() ||
                       (
                         isOwner(memberId) && (
-                          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'fullName', 'phone', 'institution', 'preferredLang', 'avatarUrl', 'updatedAt']) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'fullName', 'email', 'phone', 'institution', 'preferredLang', 'avatarUrl', 'updatedAt']) ||
                           (
                             existing().status == 'active' &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['activeLoansCount', 'totalBorrowedCount', 'updatedAt']) &&
@@ -311,7 +311,7 @@ service cloud.firestore {
                         )
                       )
                     );
-      allow delete: if isValidId(memberId) && isAdmin();
+      allow delete: if isValidId(memberId) && (isAdmin() || (isOwner(memberId) && existing().activeLoansCount == 0));
     }
 
     // 3. Automated Loans
@@ -414,15 +414,16 @@ service cloud.firestore {
                     );
       allow update: if isValidId(adminId) && isValidAdmin(incoming()) &&
                     incoming().uid == existing().uid &&
-                    incoming().createdAt == existing().createdAt && (
+                    incoming().createdAt == existing().createdAt &&
+                    (incoming().email == existing().email || (request.auth.uid == adminId && incoming().email == request.auth.token.email)) && (
                       isSuperAdmin() ||
                       (
                         isAdmin() &&
                         request.auth.uid == adminId &&
-                        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'department', 'avatarUrl'])
+                        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'department', 'avatarUrl'])
                       )
                     );
-      allow delete: if isValidId(adminId) && isSuperAdmin();
+      allow delete: if isValidId(adminId) && (isSuperAdmin() || (isAdmin() && request.auth.uid == adminId));
     }
 
     // 6. Admin Registration Applications (Complex Multi-Layer Verification Queue)
@@ -445,7 +446,7 @@ service cloud.firestore {
                     incoming().createdAt == existing().createdAt &&
                     incoming().updatedAt == request.time &&
                     incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
-      allow delete: if isValidId(applicantUid) && isAdmin();
+      allow delete: if isValidId(applicantUid) && (isAdmin() || isOwner(applicantUid));
     }
 
     // 7. System Locks & Enrollment Key Configuration
@@ -456,7 +457,8 @@ service cloud.firestore {
                     isValidSuperAdminLock(incoming()) &&
                     incoming().uid == request.auth.uid &&
                     incoming().createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isSignedIn() && existing().uid == request.auth.uid;
     }
 
     match /system/adminEnrollmentConfig {

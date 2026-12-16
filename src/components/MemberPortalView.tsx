@@ -3,11 +3,14 @@ import { Camera, CheckCircle2, ShieldCheck, Trash2 } from 'lucide-react';
 import { Lang, Member } from '../types/library';
 import { getCopy } from '../i18n/translations';
 import { ProfileAvatar, resizeAvatarFile } from './ProfileAvatar';
+import { AccountSecuritySection, EmailChangeResult } from './AccountSecuritySection';
+import { DeleteAccountSection } from './DeleteAccountSection';
 
 interface MemberPortalViewProps {
   lang: Lang;
   isSignedIn: boolean;
   isAdmin: boolean;
+  hasPasswordProvider: boolean;
   member: Member | null;
   onUpdateProfile: (data: {
     username: string;
@@ -17,6 +20,9 @@ interface MemberPortalViewProps {
     preferredLang: Lang;
     avatarUrl?: string;
   }) => Promise<void>;
+  onChangeEmail: (newEmail: string, currentPassword?: string) => Promise<EmailChangeResult>;
+  onChangePassword: (newPassword: string, currentPassword?: string) => Promise<void>;
+  onDeleteAccount: (currentPassword?: string) => Promise<void>;
   onOpenAuth: () => void;
   onOpenAdminPortal: () => void;
 }
@@ -25,8 +31,12 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
   lang,
   isSignedIn,
   isAdmin,
+  hasPasswordProvider,
   member,
   onUpdateProfile,
+  onChangeEmail,
+  onChangePassword,
+  onDeleteAccount,
   onOpenAuth,
   onOpenAdminPortal,
 }) => {
@@ -205,8 +215,8 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
           </div>
         </div>
 
-        {/* Profile Edit Form */}
-        <div className="lg:col-span-7">
+        {/* Profile Edit Form & Delete Account */}
+        <div className="lg:col-span-7 space-y-6">
           <form
             onSubmit={handleSave}
             className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-8 space-y-6"
@@ -349,6 +359,22 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
               {saving ? '...' : t.actions.save}
             </button>
           </form>
+
+          <AccountSecuritySection
+            lang={lang}
+            currentEmail={member.email}
+            hasPasswordProvider={hasPasswordProvider}
+            onChangeEmail={onChangeEmail}
+            onChangePassword={onChangePassword}
+          />
+
+          <DeleteAccountSection
+            lang={lang}
+            accountType="member"
+            activeLoansCount={member.activeLoansCount}
+            hasPasswordProvider={hasPasswordProvider}
+            onDeleteAccount={onDeleteAccount}
+          />
         </div>
       </div>
     </div>

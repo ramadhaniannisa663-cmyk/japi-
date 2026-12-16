@@ -1,14 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
+  linkWithCredential,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateEmail,
+  updatePassword,
   updateProfile,
   User,
+  verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import {
   collection,
@@ -48,6 +56,7 @@ import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { AuthModal } from './components/AuthModal';
 import { LoginPortalView } from './components/LoginPortalView';
 import { MemberPortalView } from './components/MemberPortalView';
+import { EmailChangeResult } from './components/AccountSecuritySection';
 import { AdminRegisterView } from './components/AdminRegisterView';
 import { AdminPortalView } from './components/AdminPortalView';
 
@@ -273,7 +282,18 @@ function LibraryApp() {
         const adminFlag = isBootstrappedSuperAdmin || adminDoc.exists();
         setIsAdmin(adminFlag);
         if (adminDoc.exists()) {
-          setAdminRecord(adminDoc.data() as AdminRecord);
+          const admData = adminDoc.data() as AdminRecord;
+          if (currentUser.email && admData.email !== currentUser.email) {
+            try {
+              await updateDoc(doc(db, 'admins', currentUser.uid), {
+                email: currentUser.email,
+              });
+              admData.email = currentUser.email;
+            } catch {
+              // ignore if token email not yet refreshed
+            }
+          }
+          setAdminRecord(admData);
         } else if (isBootstrappedSuperAdmin) {
           setAdminRecord({
             uid: currentUser.uid,
@@ -291,6 +311,17 @@ function LibraryApp() {
         const memberSnap = await getDoc(doc(db, 'members', currentUser.uid));
         if (memberSnap.exists()) {
           const memData = memberSnap.data() as Member;
+          if (currentUser.email && memData.email !== currentUser.email) {
+            try {
+              await updateDoc(doc(db, 'members', currentUser.uid), {
+                email: currentUser.email,
+                updatedAt: serverTimestamp(),
+              });
+              memData.email = currentUser.email;
+            } catch {
+              // ignore if token email not yet refreshed
+            }
+          }
           setMember(memData);
           setNeedsProfileCompletion(false);
           setAuthModalOpen(false);
@@ -757,6 +788,257 @@ function LibraryApp() {
     }
   };
 
+  const hasPasswordProvider = Boolean(
+    user?.providerData?.some((p) => p.providerId === 'password')
+  );
+
+  const reauthenticateActiveUser = async (
+    currentUser: User,
+    currentPassword?: string
+  ) => {
+    const usesPassword = currentUser.providerData.some((p) => p.providerId === 'password');
+    const usesGoogle = currentUser.providerData.some((p) => p.providerId === 'google.com');
+
+    if (usesPassword && currentUser.email) {
+      if (!currentPassword?.trim()) {
+        throw new Error(
+          lang === 'id'
+            ? 'Masukkan kata sandi Anda saat ini untuk verifikasi.'
+            : 'Enter your current password for verification.'
+        );
+      }
+      try {
+        const cred = EmailAuthProvider.credential(currentUser.email, currentPassword);
+        await reauthenticateWithCredential(currentUser, cred);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('wrong-password') || msg.includes('invalid-credential')) {
+          throw new Error(
+            lang === 'id'
+              ? 'Kata sandi saat ini tidak sesuai.'
+              : 'Current password is incorrect.'
+          );
+        }
+        throw err;
+      }
+    } else if (usesGoogle) {
+      try {
+        await reauthenticateWithPopup(currentUser, googleProvider);
+      } catch {
+        throw new Error(
+          lang === 'id'
+            ? 'Verifikasi ulang Google dibatalkan.'
+            : 'Google re-authentication was cancelled.'
+        );
+      }
+    }
+  };
+
+  const handleChangeEmail = async (
+    newEmail: string,
+    currentPassword?: string
+  ): Promise<EmailChangeResult> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error(lang === 'id' ? 'Sesi belum masuk.' : 'Not signed in.');
+    }
+    const cleanEmail = newEmail.trim();
+    await reauthenticateActiveUser(currentUser, currentPassword);
+
+    try {
+      await updateEmail(currentUser, cleanEmail);
+      await currentUser.getIdToken(true);
+
+      const memberRef = doc(db, 'members', currentUser.uid);
+      const memberSnap = await getDoc(memberRef);
+      if (memberSnap.exists()) {
+        await updateDoc(memberRef, {
+          email: cleanEmail,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const adminRef = doc(db, 'admins', currentUser.uid);
+      const adminSnap = await getDoc(adminRef);
+      if (adminSnap.exists()) {
+        await updateDoc(adminRef, {
+          email: cleanEmail,
+        });
+      }
+
+      setMember((prev) => (prev ? { ...prev, email: cleanEmail } : prev));
+      setAdminRecord((prev) => (prev ? { ...prev, email: cleanEmail } : prev));
+      setUser(auth.currentUser);
+
+      return {
+        status: 'updated',
+        message:
+          lang === 'id'
+            ? `Alamat email berhasil diperbarui ke ${cleanEmail}.`
+            : `Email address updated to ${cleanEmail}.`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('auth/email-already-in-use')) {
+        throw new Error(
+          lang === 'id'
+            ? 'Email tersebut sudah terdaftar pada akun lain.'
+            : 'That email address is already used by another account.'
+        );
+      }
+      if (msg.includes('auth/invalid-email')) {
+        throw new Error(
+          lang === 'id' ? 'Format alamat email tidak valid.' : 'Invalid email address format.'
+        );
+      }
+      if (msg.includes('auth/operation-not-allowed')) {
+        await verifyBeforeUpdateEmail(currentUser, cleanEmail);
+        return {
+          status: 'verification_sent',
+          message:
+            lang === 'id'
+              ? `Tautan konfirmasi telah dikirim ke ${cleanEmail}. Klik tautan di kotak masuk email baru tersebut untuk menyelesaikan pergantian email.`
+              : `A verification link has been sent to ${cleanEmail}. Click the link in your new inbox to complete the email change.`,
+        };
+      }
+      throw err;
+    }
+  };
+
+  const handleChangePassword = async (
+    newPassword: string,
+    currentPassword?: string
+  ): Promise<void> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error(lang === 'id' ? 'Sesi belum masuk.' : 'Not signed in.');
+    }
+
+    await reauthenticateActiveUser(currentUser, currentPassword);
+    const usesPassword = currentUser.providerData.some((p) => p.providerId === 'password');
+
+    try {
+      if (usesPassword) {
+        await updatePassword(currentUser, newPassword);
+      } else if (currentUser.email) {
+        const cred = EmailAuthProvider.credential(currentUser.email, newPassword);
+        await linkWithCredential(currentUser, cred);
+        await currentUser.reload();
+        setUser(auth.currentUser);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('auth/weak-password')) {
+        throw new Error(
+          lang === 'id'
+            ? 'Kata sandi baru terlalu lemah (minimal 6 karakter).'
+            : 'New password is too weak (minimum 6 characters).'
+        );
+      }
+      throw err;
+    }
+  };
+
+  const handleDeleteOwnAccount = async (currentPassword?: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+
+    // 1. Block deletion if user still has unreturned active loans
+    const activeLoansSnap = await getDocs(
+      query(collection(db, 'loans'), where('memberId', '==', currentUser.uid), limit(50))
+    );
+    const hasUnreturned = activeLoansSnap.docs.some(
+      (d) => (d.data() as Loan).status !== 'returned'
+    );
+    if (hasUnreturned || (member && member.activeLoansCount > 0)) {
+      throw new Error(
+        lang === 'id'
+          ? 'Anda masih memiliki buku pinjaman yang belum dikembalikan. Kembalikan semua buku sebelum menghapus akun.'
+          : 'You still have unreturned loans. Please return all books before deleting your account.'
+      );
+    }
+
+    // 2. Re-authenticate first so Firestore records are never deleted without Auth deletion succeeding
+    const usesPassword = currentUser.providerData.some((p) => p.providerId === 'password');
+    const usesGoogle = currentUser.providerData.some((p) => p.providerId === 'google.com');
+
+    if (usesPassword && currentUser.email) {
+      if (!currentPassword?.trim()) {
+        throw new Error(
+          lang === 'id'
+            ? 'Masukkan kata sandi akun Anda untuk mengonfirmasi penghapusan.'
+            : 'Enter your account password to confirm deletion.'
+        );
+      }
+      try {
+        const cred = EmailAuthProvider.credential(currentUser.email, currentPassword);
+        await reauthenticateWithCredential(currentUser, cred);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('wrong-password') || msg.includes('invalid-credential')) {
+          throw new Error(
+            lang === 'id'
+              ? 'Kata sandi yang Anda masukkan salah.'
+              : 'The password you entered is incorrect.'
+          );
+        }
+        throw err;
+      }
+    } else if (usesGoogle) {
+      try {
+        await reauthenticateWithPopup(currentUser, googleProvider);
+      } catch {
+        throw new Error(
+          lang === 'id'
+            ? 'Verifikasi ulang Google dibatalkan. Penghapusan akun tidak dilanjutkan.'
+            : 'Google re-authentication was cancelled. Account deletion aborted.'
+        );
+      }
+    }
+
+    // 3. Delete Firestore documents owned by this user
+    const [notifSnap, memberSnap, adminSnap, appSnap, lockSnap] = await Promise.all([
+      getDocs(
+        query(collection(db, 'notifications'), where('memberId', '==', currentUser.uid), limit(100))
+      ),
+      getDoc(doc(db, 'members', currentUser.uid)),
+      getDoc(doc(db, 'admins', currentUser.uid)),
+      getDoc(doc(db, 'adminApplications', currentUser.uid)),
+      getDoc(doc(db, 'system', 'superAdminLock')),
+    ]);
+
+    const batch = writeBatch(db);
+    notifSnap.docs.forEach((d) => batch.delete(d.ref));
+    if (memberSnap.exists()) {
+      batch.delete(memberSnap.ref);
+    }
+    if (appSnap.exists()) {
+      batch.delete(appSnap.ref);
+    }
+    if (
+      lockSnap.exists() &&
+      (lockSnap.data() as { uid?: string }).uid === currentUser.uid
+    ) {
+      batch.delete(lockSnap.ref);
+    }
+    if (adminSnap.exists()) {
+      batch.delete(adminSnap.ref);
+    }
+    await batch.commit();
+
+    // 4. Delete Firebase Auth account
+    await deleteUser(currentUser);
+    localStorage.removeItem(`aksara_pending_profile_${currentUser.uid}`);
+
+    setUser(null);
+    setIsAdmin(false);
+    setAdminRecord(null);
+    setMember(null);
+    setLoans([]);
+    setNotifications([]);
+    navigateView('catalog');
+  };
+
   const handleBorrowBook = async (book: Book, durationDays: number) => {
     if (!user || !member) return;
     const loanId = `ln_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1034,8 +1316,12 @@ function LibraryApp() {
             lang={lang}
             isSignedIn={Boolean(user)}
             isAdmin={isAdmin}
+            hasPasswordProvider={hasPasswordProvider}
             member={member}
             onUpdateProfile={handleUpdateMemberProfile}
+            onChangeEmail={handleChangeEmail}
+            onChangePassword={handleChangePassword}
+            onDeleteAccount={handleDeleteOwnAccount}
             onOpenAuth={() => navigateView('login')}
             onOpenAdminPortal={() => navigateView('admin')}
           />
@@ -1060,12 +1346,16 @@ function LibraryApp() {
             lang={lang}
             user={user}
             isAdmin={isAdmin}
+            hasPasswordProvider={hasPasswordProvider}
             member={member}
             adminRecord={adminRecord}
             books={books}
             onRefreshBooks={loadBooks}
             onSyncInitialCatalog={syncInitialCatalog}
             onUpdateProfile={handleUpdateAdminProfile}
+            onChangeEmail={handleChangeEmail}
+            onChangePassword={handleChangePassword}
+            onDeleteAccount={handleDeleteOwnAccount}
             onSwitchToUserView={() => navigateView('member')}
             onBackCatalog={() => navigateView('catalog')}
           />

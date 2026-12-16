@@ -44,11 +44,14 @@ import {
 } from '../types/library';
 import { CATEGORY_LABELS, getCopy } from '../i18n/translations';
 import { ProfileAvatar, resizeAvatarFile } from './ProfileAvatar';
+import { AccountSecuritySection, EmailChangeResult } from './AccountSecuritySection';
+import { DeleteAccountSection } from './DeleteAccountSection';
 
 interface AdminPortalViewProps {
   lang: Lang;
   user: User | null;
   isAdmin: boolean;
+  hasPasswordProvider: boolean;
   member: Member | null;
   adminRecord: AdminRecord | null;
   books: Book[];
@@ -63,6 +66,9 @@ interface AdminPortalViewProps {
     preferredLang: Lang;
     avatarUrl?: string;
   }) => Promise<void>;
+  onChangeEmail: (newEmail: string, currentPassword?: string) => Promise<EmailChangeResult>;
+  onChangePassword: (newPassword: string, currentPassword?: string) => Promise<void>;
+  onDeleteAccount: (currentPassword?: string) => Promise<void>;
   onSwitchToUserView: () => void;
   onBackCatalog: () => void;
 }
@@ -71,12 +77,16 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   lang,
   user,
   isAdmin,
+  hasPasswordProvider,
   member,
   adminRecord,
   books,
   onRefreshBooks,
   onSyncInitialCatalog,
   onUpdateProfile,
+  onChangeEmail,
+  onChangePassword,
+  onDeleteAccount,
   onSwitchToUserView,
   onBackCatalog,
 }) => {
@@ -1021,7 +1031,7 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             </div>
           </div>
 
-          <div className="lg:col-span-7">
+          <div className="lg:col-span-7 space-y-6">
             <form
               onSubmit={handleSaveAdminProfile}
               className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 sm:p-8 space-y-6"
@@ -1179,6 +1189,22 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
                 {savingProfile ? '...' : t.actions.save}
               </button>
             </form>
+
+            <AccountSecuritySection
+              lang={lang}
+              currentEmail={user.email || adminRecord?.email || member?.email || ''}
+              hasPasswordProvider={hasPasswordProvider}
+              onChangeEmail={onChangeEmail}
+              onChangePassword={onChangePassword}
+            />
+
+            <DeleteAccountSection
+              lang={lang}
+              accountType="admin"
+              activeLoansCount={member?.activeLoansCount ?? 0}
+              hasPasswordProvider={hasPasswordProvider}
+              onDeleteAccount={onDeleteAccount}
+            />
           </div>
         </div>
       )}
