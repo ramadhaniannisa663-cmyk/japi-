@@ -67,7 +67,18 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
       await onBorrow(book, durationDays);
       setSuccessDone(true);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to borrow book.');
+      const raw = err instanceof Error ? err.message : '';
+      if (raw.startsWith('{') && raw.includes('authInfo')) {
+        setErrorMsg(
+          lang === 'id'
+            ? 'Peminjaman ditolak oleh izin database. Pastikan kuota pinjaman belum penuh, stok tersedia, atau muat ulang halaman lalu coba lagi.'
+            : 'Borrow request was denied by database permissions. Please verify your loan quota, book availability, or reload the page and try again.'
+        );
+      } else {
+        setErrorMsg(
+          raw || (lang === 'id' ? 'Gagal meminjam buku.' : 'Failed to borrow book.')
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -201,7 +212,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
             ) : (
               <div className="space-y-4">
                 {errorMsg && (
-                  <p className="text-xs text-red-600 dark:text-red-400 border border-red-500/30 bg-red-500/10 rounded px-3 py-2">
+                  <p className="text-xs text-red-600 dark:text-red-400 border border-red-500/30 bg-red-500/10 rounded px-3 py-2 break-words leading-relaxed">
                     {errorMsg}
                   </p>
                 )}

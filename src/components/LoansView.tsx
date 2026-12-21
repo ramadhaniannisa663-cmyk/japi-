@@ -84,7 +84,16 @@ export const LoansView: React.FC<LoansViewProps> = ({
           : `"${loan.bookTitleEn}" has been returned.`
       );
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Return failed.');
+      const raw = err instanceof Error ? err.message : '';
+      if (raw.startsWith('{') && raw.includes('authInfo')) {
+        setActionError(
+          lang === 'id'
+            ? 'Pengembalian ditolak oleh izin database. Muat ulang halaman lalu coba lagi.'
+            : 'Return was denied by database permissions. Please reload the page and try again.'
+        );
+      } else {
+        setActionError(raw || (lang === 'id' ? 'Pengembalian gagal.' : 'Return failed.'));
+      }
     } finally {
       setBusyLoanId(null);
     }
@@ -100,7 +109,16 @@ export const LoansView: React.FC<LoansViewProps> = ({
         `${t.loans.renewSuccessMsg} (+${extraDays} ${t.loans.days})`
       );
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Renewal failed.');
+      const raw = err instanceof Error ? err.message : '';
+      if (raw.startsWith('{') && raw.includes('authInfo')) {
+        setActionError(
+          lang === 'id'
+            ? 'Perpanjangan ditolak oleh izin database. Pastikan buku belum melewati jatuh tempo dan kuota perpanjangan masih tersedia.'
+            : 'Renewal was denied by database permissions. Make sure the book is not overdue and renewals remain.'
+        );
+      } else {
+        setActionError(raw || (lang === 'id' ? 'Perpanjangan gagal.' : 'Renewal failed.'));
+      }
     } finally {
       setBusyLoanId(null);
     }
@@ -185,7 +203,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
       </div>
 
       {actionError && (
-        <div className="p-3 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
+        <div className="p-3 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400 break-words leading-relaxed">
           {actionError}
         </div>
       )}

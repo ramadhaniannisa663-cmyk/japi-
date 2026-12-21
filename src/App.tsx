@@ -26,6 +26,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -1041,78 +1042,120 @@ function LibraryApp() {
 
   const handleBorrowBook = async (book: Book, durationDays: number) => {
     if (!user || !member) return;
-    const activeLoanCount = Math.max(
-      loans.filter((l) => l.status !== 'returned').length,
-      member.activeLoansCount
-    );
-    if (activeLoanCount >= MAX_ACTIVE_LOANS) {
-      throw new Error(t.bookModal.maxQuotaReachedDesc);
-    }
     if (loans.some((l) => l.bookId === book.id && l.status !== 'returned')) {
       throw new Error(t.bookModal.alreadyBorrowed);
     }
+
     const loanId = `ln_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const notifId = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const loanCode = `LN-${String(Math.floor(100000 + Math.random() * 900000))}`;
-    const dueDate = Timestamp.fromDate(new Date(Date.now() + durationDays * 86400_000));
+    const safeDuration = [7, 14, 21].includes(durationDays) ? durationDays : 14;
+    const dueDate = Timestamp.fromDate(new Date(Date.now() + safeDuration * 86400_000));
 
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'loans', loanId), {
-      id: loanId,
-      loanCode,
-      bookId: book.id,
-      bookTitle: book.title,
-      bookTitleEn: book.titleEn,
-      bookAuthor: book.author,
-      bookCallNumber: book.callNumber,
-      memberId: user.uid,
-      memberName: member.fullName,
-      memberCode: member.memberCode,
-      status: 'borrowed',
-      borrowedAt: serverTimestamp(),
-      dueDate,
-      renewCount: 0,
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'books', book.id), {
-      availableCopies: book.availableCopies - 1,
-      borrowCount: book.borrowCount + 1,
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'members', user.uid), {
-      activeLoansCount: member.activeLoansCount + 1,
-      totalBorrowedCount: member.totalBorrowedCount + 1,
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      memberId: user.uid,
-      loanId,
-      bookId: book.id,
-      bookTitle: book.title,
-      type: 'borrow_confirmed',
-      titleId: `Peminjaman Aktif: ${book.title}`,
-      titleEn: `Loan Active: ${book.titleEn}`,
-      messageId: `Kode ${loanCode}. Jatuh tempo pengembalian otomatis dalam ${durationDays} hari.`,
-      messageEn: `Code ${loanCode}. Automated return due in ${durationDays} days.`,
-      isRead: false,
-      dueDate,
-      createdAt: serverTimestamp(),
-    });
+    const bookRef = doc(db, 'books', book.id);
+    const memberRef = doc(db, 'members', user.uid);
+    const loanRef = doc(db, 'loans', loanId);
+    const notifRef = doc(db, 'notifications', notifId);
+
+    let nextActiveLoans = member.activeLoansCount + 1;
+    let nextTotalBorrowed = member.totalBorrowedCount + 1;
+    let validationError: string | null = null;
 
     try {
-      await batch.commit();
+      await runTransaction(db, async (tx) => {
+        const [bookSnap, memberSnap] = await Promise.all([tx.get(bookRef), tx.get(memberRef)]);
+        if (!bookSnap.exists()) {
+          validationError =
+            lang === 'id'
+              ? 'Buku tidak ditemukan di katalog database.'
+              : 'Book was not found in the database catalog.';
+          throw new Error(validationError);
+        }
+        if (!memberSnap.exists()) {
+          validationError =
+            lang === 'id'
+              ? 'Profil anggota belum siap. Muat ulang halaman lalu coba lagi.'
+              : 'Member profile is not ready. Please reload the page and try again.';
+          throw new Error(validationError);
+        }
+
+        const freshBook = bookSnap.data() as Book;
+        const freshMember = memberSnap.data() as Member;
+
+        if (freshMember.status !== 'active') {
+          validationError = t.bookModal.accountSuspended;
+          throw new Error(validationError);
+        }
+        if (freshMember.activeLoansCount >= MAX_ACTIVE_LOANS) {
+          validationError = t.bookModal.maxQuotaReachedDesc;
+          throw new Error(validationError);
+        }
+        if (freshBook.availableCopies <= 0) {
+          validationError = t.bookModal.outOfStock;
+          throw new Error(validationError);
+        }
+
+        nextActiveLoans = freshMember.activeLoansCount + 1;
+        nextTotalBorrowed = freshMember.totalBorrowedCount + 1;
+
+        tx.set(loanRef, {
+          id: loanId,
+          loanCode,
+          bookId: freshBook.id,
+          bookTitle: freshBook.title,
+          bookTitleEn: freshBook.titleEn,
+          bookAuthor: freshBook.author,
+          bookCallNumber: freshBook.callNumber,
+          memberId: user.uid,
+          memberName: freshMember.fullName,
+          memberCode: freshMember.memberCode,
+          status: 'borrowed',
+          borrowedAt: serverTimestamp(),
+          dueDate,
+          renewCount: 0,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(bookRef, {
+          availableCopies: freshBook.availableCopies - 1,
+          borrowCount: freshBook.borrowCount + 1,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(memberRef, {
+          activeLoansCount: nextActiveLoans,
+          totalBorrowedCount: nextTotalBorrowed,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(notifRef, {
+          id: notifId,
+          memberId: user.uid,
+          loanId,
+          bookId: freshBook.id,
+          bookTitle: freshBook.title,
+          type: 'borrow_confirmed',
+          titleId: `Peminjaman Aktif: ${freshBook.title}`,
+          titleEn: `Loan Active: ${freshBook.titleEn}`,
+          messageId: `Kode ${loanCode}. Jatuh tempo pengembalian otomatis dalam ${safeDuration} hari.`,
+          messageEn: `Code ${loanCode}. Automated return due in ${safeDuration} days.`,
+          isRead: false,
+          dueDate,
+          createdAt: serverTimestamp(),
+        });
+      });
+
       setMember((prev) =>
         prev
           ? {
               ...prev,
-              activeLoansCount: prev.activeLoansCount + 1,
-              totalBorrowedCount: prev.totalBorrowedCount + 1,
+              activeLoansCount: nextActiveLoans,
+              totalBorrowedCount: nextTotalBorrowed,
             }
           : prev
       );
       await Promise.all([loadBooks(), loadMemberLoans(user.uid)]);
     } catch (err) {
+      if (validationError) {
+        throw new Error(validationError);
+      }
       handleFirestoreError(err, OperationType.WRITE, `loans/${loanId}`);
     }
   };
@@ -1120,97 +1163,151 @@ function LibraryApp() {
   const handleReturnLoan = async (loan: Loan) => {
     if (!user || !member) return;
     const notifId = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const book = books.find((b) => b.id === loan.bookId);
-    const batch = writeBatch(db);
+    const loanRef = doc(db, 'loans', loan.id);
+    const bookRef = doc(db, 'books', loan.bookId);
+    const memberRef = doc(db, 'members', user.uid);
+    const notifRef = doc(db, 'notifications', notifId);
 
-    batch.update(doc(db, 'loans', loan.id), {
-      status: 'returned',
-      returnedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    if (book) {
-      batch.update(doc(db, 'books', book.id), {
-        availableCopies: Math.min(book.totalCopies, book.availableCopies + 1),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    batch.update(doc(db, 'members', user.uid), {
-      activeLoansCount: Math.max(0, member.activeLoansCount - 1),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      memberId: user.uid,
-      loanId: loan.id,
-      bookId: loan.bookId,
-      bookTitle: loan.bookTitle,
-      type: 'returned',
-      titleId: `Buku Dikembalikan: ${loan.bookTitle}`,
-      titleEn: `Book Returned: ${loan.bookTitleEn}`,
-      messageId: `Terima kasih, pengembalian untuk kode pinjaman ${loan.loanCode} telah tercatat.`,
-      messageEn: `Thank you, the return for loan ${loan.loanCode} has been recorded.`,
-      isRead: false,
-      dueDate: loan.dueDate,
-      createdAt: serverTimestamp(),
-    });
+    let nextActiveLoans = Math.max(0, member.activeLoansCount - 1);
+    let validationError: string | null = null;
 
     try {
-      await batch.commit();
-      setMember((prev) =>
-        prev ? { ...prev, activeLoansCount: Math.max(0, prev.activeLoansCount - 1) } : prev
-      );
+      await runTransaction(db, async (tx) => {
+        const [loanSnap, bookSnap, memberSnap] = await Promise.all([
+          tx.get(loanRef),
+          tx.get(bookRef),
+          tx.get(memberRef),
+        ]);
+        if (!loanSnap.exists()) {
+          validationError =
+            lang === 'id' ? 'Data peminjaman tidak ditemukan.' : 'Loan record not found.';
+          throw new Error(validationError);
+        }
+        const freshLoan = loanSnap.data() as Loan;
+        if (freshLoan.status === 'returned') {
+          validationError =
+            lang === 'id' ? 'Buku ini sudah dikembalikan.' : 'This book has already been returned.';
+          throw new Error(validationError);
+        }
+        if (!memberSnap.exists()) {
+          validationError =
+            lang === 'id' ? 'Profil anggota tidak ditemukan.' : 'Member profile not found.';
+          throw new Error(validationError);
+        }
+        const freshMember = memberSnap.data() as Member;
+        nextActiveLoans = Math.max(0, freshMember.activeLoansCount - 1);
+
+        tx.update(loanRef, {
+          status: 'returned',
+          returnedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        if (bookSnap.exists()) {
+          const freshBook = bookSnap.data() as Book;
+          if (freshBook.availableCopies < freshBook.totalCopies) {
+            tx.update(bookRef, {
+              availableCopies: freshBook.availableCopies + 1,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        tx.update(memberRef, {
+          activeLoansCount: nextActiveLoans,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(notifRef, {
+          id: notifId,
+          memberId: user.uid,
+          loanId: freshLoan.id,
+          bookId: freshLoan.bookId,
+          bookTitle: freshLoan.bookTitle,
+          type: 'returned',
+          titleId: `Buku Dikembalikan: ${freshLoan.bookTitle}`,
+          titleEn: `Book Returned: ${freshLoan.bookTitleEn}`,
+          messageId: `Terima kasih, pengembalian untuk kode pinjaman ${freshLoan.loanCode} telah tercatat.`,
+          messageEn: `Thank you, the return for loan ${freshLoan.loanCode} has been recorded.`,
+          isRead: false,
+          dueDate: freshLoan.dueDate,
+          createdAt: serverTimestamp(),
+        });
+      });
+
+      setMember((prev) => (prev ? { ...prev, activeLoansCount: nextActiveLoans } : prev));
       await Promise.all([loadBooks(), loadMemberLoans(user.uid)]);
     } catch (err) {
+      if (validationError) {
+        throw new Error(validationError);
+      }
       handleFirestoreError(err, OperationType.UPDATE, `loans/${loan.id}`);
     }
   };
 
   const handleRenewLoan = async (loan: Loan, extraDays: 7 | 14 = 7) => {
     if (!user) return;
-    const currentDue =
-      loan.dueDate instanceof Timestamp ? loan.dueDate.toDate() : new Date(loan.dueDate);
-    const isOverdue = loan.status === 'overdue' || currentDue.getTime() < Date.now();
-    if (loan.status !== 'borrowed' || isOverdue) {
-      throw new Error(t.loans.renewOverdueBlocked);
-    }
-    if (loan.renewCount >= 2) {
-      throw new Error(t.loans.renewLimitReached);
-    }
     const safeDays = extraDays === 14 ? 14 : 7;
-    const nextDueDate = new Date(currentDue.getTime() + safeDays * 86400_000);
-    const nextDue = Timestamp.fromDate(nextDueDate);
-    const nextDueLabel = nextDueDate.toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
+    const loanRef = doc(db, 'loans', loan.id);
     const notifId = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'loans', loan.id), {
-      dueDate: nextDue,
-      renewCount: loan.renewCount + 1,
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      memberId: user.uid,
-      loanId: loan.id,
-      bookId: loan.bookId,
-      bookTitle: loan.bookTitle,
-      type: 'borrow_confirmed',
-      titleId: `Peminjaman Diperpanjang: ${loan.bookTitle}`,
-      titleEn: `Loan Extended: ${loan.bookTitleEn}`,
-      messageId: `Kode ${loan.loanCode} diperpanjang +${safeDays} hari. Jatuh tempo baru: ${nextDueLabel}.`,
-      messageEn: `Code ${loan.loanCode} extended by +${safeDays} days. New due date: ${nextDueLabel}.`,
-      isRead: false,
-      dueDate: nextDue,
-      createdAt: serverTimestamp(),
-    });
+    const notifRef = doc(db, 'notifications', notifId);
+    let validationError: string | null = null;
+
     try {
-      await batch.commit();
+      await runTransaction(db, async (tx) => {
+        const loanSnap = await tx.get(loanRef);
+        if (!loanSnap.exists()) {
+          validationError =
+            lang === 'id' ? 'Data peminjaman tidak ditemukan.' : 'Loan record not found.';
+          throw new Error(validationError);
+        }
+        const freshLoan = loanSnap.data() as Loan;
+        const currentDue =
+          freshLoan.dueDate instanceof Timestamp
+            ? freshLoan.dueDate.toDate()
+            : new Date(freshLoan.dueDate);
+        const isOverdue = freshLoan.status === 'overdue' || currentDue.getTime() < Date.now();
+        if (freshLoan.status !== 'borrowed' || isOverdue) {
+          validationError = t.loans.renewOverdueBlocked;
+          throw new Error(validationError);
+        }
+        if (freshLoan.renewCount >= 2) {
+          validationError = t.loans.renewLimitReached;
+          throw new Error(validationError);
+        }
+
+        const nextDueDate = new Date(currentDue.getTime() + safeDays * 86400_000);
+        const nextDue = Timestamp.fromDate(nextDueDate);
+        const nextDueLabel = nextDueDate.toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        });
+
+        tx.update(loanRef, {
+          dueDate: nextDue,
+          renewCount: freshLoan.renewCount + 1,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(notifRef, {
+          id: notifId,
+          memberId: user.uid,
+          loanId: freshLoan.id,
+          bookId: freshLoan.bookId,
+          bookTitle: freshLoan.bookTitle,
+          type: 'borrow_confirmed',
+          titleId: `Peminjaman Diperpanjang: ${freshLoan.bookTitle}`,
+          titleEn: `Loan Extended: ${freshLoan.bookTitleEn}`,
+          messageId: `Kode ${freshLoan.loanCode} diperpanjang +${safeDays} hari. Jatuh tempo baru: ${nextDueLabel}.`,
+          messageEn: `Code ${freshLoan.loanCode} extended by +${safeDays} days. New due date: ${nextDueLabel}.`,
+          isRead: false,
+          dueDate: nextDue,
+          createdAt: serverTimestamp(),
+        });
+      });
       reminderProcessedRef.current.delete(`due_soon:${loan.id}`);
       await loadMemberLoans(user.uid);
     } catch (err) {
+      if (validationError) {
+        throw new Error(validationError);
+      }
       handleFirestoreError(err, OperationType.UPDATE, `loans/${loan.id}`);
     }
   };

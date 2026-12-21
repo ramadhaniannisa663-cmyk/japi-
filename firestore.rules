@@ -349,23 +349,28 @@ service cloud.firestore {
                       (
                         existing().memberId == request.auth.uid &&
                         existing().status != 'returned' && (
-                          // Action: Return book atomically
+                          // Action: Return book atomically (also allows returning if book was deleted or stock already full)
                           (
                             incoming().status == 'returned' &&
                             'returnedAt' in incoming() &&
                             incoming().returnedAt == request.time &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'returnedAt', 'updatedAt']) &&
-                            getAfter(/databases/$(database)/documents/books/$(existing().bookId)).data.availableCopies ==
-                              get(/databases/$(database)/documents/books/$(existing().bookId)).data.availableCopies + 1
+                            (
+                              !exists(/databases/$(database)/documents/books/$(existing().bookId)) ||
+                              getAfter(/databases/$(database)/documents/books/$(existing().bookId)).data.availableCopies ==
+                                get(/databases/$(database)/documents/books/$(existing().bookId)).data.availableCopies + 1 ||
+                              get(/databases/$(database)/documents/books/$(existing().bookId)).data.availableCopies >=
+                                get(/databases/$(database)/documents/books/$(existing().bookId)).data.totalCopies
+                            )
                           ) ||
-                          // Action: Renew loan (+7 to 14 days, max 2 renewals)
+                          // Action: Renew loan (+7 to 14 days, max 2 renewals, +1h rounding buffer)
                           (
                             incoming().status == 'borrowed' &&
                             existing().status == 'borrowed' &&
                             incoming().renewCount == existing().renewCount + 1 &&
                             incoming().renewCount <= 2 &&
                             incoming().dueDate > existing().dueDate &&
-                            incoming().dueDate <= existing().dueDate + duration.value(14, 'd') &&
+                            incoming().dueDate <= existing().dueDate + duration.value(337, 'h') &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['dueDate', 'renewCount', 'updatedAt'])
                           ) ||
                           // Action: Mark overdue when past dueDate
