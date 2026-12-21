@@ -3,6 +3,7 @@ import { Timestamp } from 'firebase/firestore';
 import { ArrowRight, CheckCircle2, Clock, RotateCcw } from 'lucide-react';
 import { Lang, Loan } from '../types/library';
 import { getCopy } from '../i18n/translations';
+import { MAX_ACTIVE_LOANS } from './BookDetailModal';
 
 interface LoansViewProps {
   lang: Lang;
@@ -10,7 +11,7 @@ interface LoansViewProps {
   loans: Loan[];
   loading: boolean;
   onReturnLoan: (loan: Loan) => Promise<void>;
-  onRenewLoan: (loan: Loan) => Promise<void>;
+  onRenewLoan: (loan: Loan, extraDays?: 7 | 14) => Promise<void>;
   onBrowseCatalog: () => void;
   onOpenAuth: () => void;
 }
@@ -34,6 +35,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
   const [tab, setTab] = useState<'active' | 'history'>('active');
   const [busyLoanId, setBusyLoanId] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
+  const [actionSuccess, setActionSuccess] = useState('');
 
   const locale = lang === 'id' ? 'id-ID' : 'en-US';
   const formatDate = (val: Timestamp | Date | undefined) =>
@@ -68,12 +70,19 @@ export const LoansView: React.FC<LoansViewProps> = ({
   const activeLoans = loans.filter((l) => l.status !== 'returned');
   const historyLoans = loans.filter((l) => l.status === 'returned');
   const displayed = tab === 'active' ? activeLoans : historyLoans;
+  const reachedMaxQuota = activeLoans.length >= MAX_ACTIVE_LOANS;
 
   const handleReturn = async (loan: Loan) => {
     setActionError('');
+    setActionSuccess('');
     setBusyLoanId(loan.id);
     try {
       await onReturnLoan(loan);
+      setActionSuccess(
+        lang === 'id'
+          ? `Buku "${loan.bookTitle}" berhasil dikembalikan.`
+          : `"${loan.bookTitleEn}" has been returned.`
+      );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Return failed.');
     } finally {
@@ -81,11 +90,15 @@ export const LoansView: React.FC<LoansViewProps> = ({
     }
   };
 
-  const handleRenew = async (loan: Loan) => {
+  const handleRenew = async (loan: Loan, extraDays: 7 | 14) => {
     setActionError('');
+    setActionSuccess('');
     setBusyLoanId(loan.id);
     try {
-      await onRenewLoan(loan);
+      await onRenewLoan(loan, extraDays);
+      setActionSuccess(
+        `${t.loans.renewSuccessMsg} (+${extraDays} ${t.loans.days})`
+      );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Renewal failed.');
     } finally {
@@ -113,7 +126,7 @@ export const LoansView: React.FC<LoansViewProps> = ({
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            {t.loans.activeTab} ({activeLoans.length})
+            {t.loans.activeTab} ({activeLoans.length}/{MAX_ACTIVE_LOANS})
           </button>
           <button
             type="button"
@@ -129,9 +142,58 @@ export const LoansView: React.FC<LoansViewProps> = ({
         </div>
       </div>
 
+      {/* Active Loan Quota Summary Bar */}
+      <div
+        className={`rounded-lg border p-5 space-y-2.5 ${
+          reachedMaxQuota
+            ? 'border-amber-500/35 bg-amber-500/10'
+            : 'border-[var(--border-hairline)] bg-[var(--bg-surface)]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-[var(--text-primary)]">
+            {t.loans.quotaSummary}
+          </span>
+          <span
+            className={`font-mono-tabular font-semibold ${
+              reachedMaxQuota
+                ? 'text-amber-800 dark:text-amber-300'
+                : 'text-[var(--text-primary)]'
+            }`}
+          >
+            {Math.min(activeLoans.length, MAX_ACTIVE_LOANS)} / {MAX_ACTIVE_LOANS}{' '}
+            {lang === 'id' ? 'buku' : 'books'}
+          </span>
+        </div>
+        <div className="h-2 w-full rounded-full bg-[var(--bg-canvas)] border border-[var(--border-hairline)] overflow-hidden">
+          <div
+            className={`h-full transition-all duration-300 ${
+              reachedMaxQuota
+                ? 'bg-amber-600 dark:bg-amber-500'
+                : 'bg-[var(--text-primary)]'
+            }`}
+            style={{
+              width: `${Math.min(100, (activeLoans.length / MAX_ACTIVE_LOANS) * 100)}%`,
+            }}
+          />
+        </div>
+        {reachedMaxQuota && (
+          <p className="text-xs text-amber-800 dark:text-amber-300">
+            {t.loans.quotaLimitNote}
+          </p>
+        )}
+      </div>
+
       {actionError && (
         <div className="p-3 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
           {actionError}
+        </div>
+      )}
+
+      {actionSuccess && (
+        <div className="flex items-center gap-2 p-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-400">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{actionSuccess}</span>
         </div>
       )}
 
@@ -167,6 +229,8 @@ export const LoansView: React.FC<LoansViewProps> = ({
             const diffDays = Math.ceil((due.getTime() - Date.now()) / 86400_000);
             const isOverdue = loan.status !== 'returned' && diffDays < 0;
             const isDueSoon = loan.status !== 'returned' && diffDays >= 0 && diffDays <= 3;
+            const canRenew =
+              loan.status === 'borrowed' && !isOverdue && loan.renewCount < 2;
             const isBusy = busyLoanId === loan.id;
             const title = lang === 'en' ? loan.bookTitleEn : loan.bookTitle;
 
@@ -229,24 +293,43 @@ export const LoansView: React.FC<LoansViewProps> = ({
                 </div>
 
                 {loan.status !== 'returned' ? (
-                  <div className="flex flex-wrap items-center gap-3 shrink-0">
-                    {loan.renewCount < 2 && !isOverdue && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleRenew(loan)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                      >
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>{t.actions.renewLoan}</span>
-                      </button>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3 shrink-0">
+                    {canRenew ? (
+                      <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden">
+                        <span className="inline-flex items-center gap-1.5 pl-3 pr-2 py-2 text-xs text-[var(--text-muted)] border-r border-[var(--border-hairline)]">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>{t.loans.renewBtn}</span>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleRenew(loan, 7)}
+                          className="px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-50 whitespace-nowrap cursor-pointer border-r border-[var(--border-hairline)]"
+                        >
+                          {t.loans.renewOption7}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleRenew(loan, 14)}
+                          className="px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        >
+                          {t.loans.renewOption14}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                        {isOverdue || loan.status === 'overdue'
+                          ? t.loans.renewOverdueBlocked
+                          : t.loans.renewLimitReached}
+                      </span>
                     )}
 
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleReturn(loan)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>{t.actions.returnBook}</span>

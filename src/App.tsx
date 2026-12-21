@@ -50,7 +50,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppView, Header } from './components/Header';
 import { UtilityToolbar } from './components/UtilityToolbar';
 import { CatalogView } from './components/CatalogView';
-import { BookDetailModal } from './components/BookDetailModal';
+import { BookDetailModal, MAX_ACTIVE_LOANS } from './components/BookDetailModal';
 import { LoansView } from './components/LoansView';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { AuthModal } from './components/AuthModal';
@@ -1041,6 +1041,16 @@ function LibraryApp() {
 
   const handleBorrowBook = async (book: Book, durationDays: number) => {
     if (!user || !member) return;
+    const activeLoanCount = Math.max(
+      loans.filter((l) => l.status !== 'returned').length,
+      member.activeLoansCount
+    );
+    if (activeLoanCount >= MAX_ACTIVE_LOANS) {
+      throw new Error(t.bookModal.maxQuotaReachedDesc);
+    }
+    if (loans.some((l) => l.bookId === book.id && l.status !== 'returned')) {
+      throw new Error(t.bookModal.alreadyBorrowed);
+    }
     const loanId = `ln_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const notifId = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const loanCode = `LN-${String(Math.floor(100000 + Math.random() * 900000))}`;
@@ -1155,17 +1165,50 @@ function LibraryApp() {
     }
   };
 
-  const handleRenewLoan = async (loan: Loan) => {
+  const handleRenewLoan = async (loan: Loan, extraDays: 7 | 14 = 7) => {
     if (!user) return;
     const currentDue =
       loan.dueDate instanceof Timestamp ? loan.dueDate.toDate() : new Date(loan.dueDate);
-    const nextDue = Timestamp.fromDate(new Date(currentDue.getTime() + 7 * 86400_000));
+    const isOverdue = loan.status === 'overdue' || currentDue.getTime() < Date.now();
+    if (loan.status !== 'borrowed' || isOverdue) {
+      throw new Error(t.loans.renewOverdueBlocked);
+    }
+    if (loan.renewCount >= 2) {
+      throw new Error(t.loans.renewLimitReached);
+    }
+    const safeDays = extraDays === 14 ? 14 : 7;
+    const nextDueDate = new Date(currentDue.getTime() + safeDays * 86400_000);
+    const nextDue = Timestamp.fromDate(nextDueDate);
+    const nextDueLabel = nextDueDate.toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+    const notifId = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'loans', loan.id), {
+      dueDate: nextDue,
+      renewCount: loan.renewCount + 1,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      memberId: user.uid,
+      loanId: loan.id,
+      bookId: loan.bookId,
+      bookTitle: loan.bookTitle,
+      type: 'borrow_confirmed',
+      titleId: `Peminjaman Diperpanjang: ${loan.bookTitle}`,
+      titleEn: `Loan Extended: ${loan.bookTitleEn}`,
+      messageId: `Kode ${loan.loanCode} diperpanjang +${safeDays} hari. Jatuh tempo baru: ${nextDueLabel}.`,
+      messageEn: `Code ${loan.loanCode} extended by +${safeDays} days. New due date: ${nextDueLabel}.`,
+      isRead: false,
+      dueDate: nextDue,
+      createdAt: serverTimestamp(),
+    });
     try {
-      await updateDoc(doc(db, 'loans', loan.id), {
-        dueDate: nextDue,
-        renewCount: loan.renewCount + 1,
-        updatedAt: serverTimestamp(),
-      });
+      await batch.commit();
+      reminderProcessedRef.current.delete(`due_soon:${loan.id}`);
       await loadMemberLoans(user.uid);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `loans/${loan.id}`);
@@ -1412,6 +1455,7 @@ function LibraryApp() {
         onClose={() => setSelectedBook(null)}
         onBorrow={handleBorrowBook}
         onOpenAuth={() => navigateView('login')}
+        onGoLoans={() => navigateView('loans')}
       />
 
       <NotificationsDrawer

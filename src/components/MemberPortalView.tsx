@@ -202,7 +202,7 @@ export const MemberPortalView: React.FC<MemberPortalViewProps> = ({
               <div>
                 <p className="text-slate-400">{t.memberPortal.activeLoans}</p>
                 <p className="font-mono-tabular text-xl font-semibold mt-1">
-                  {member.activeLoansCount}
+                  {member.activeLoansCount} <span className="text-sm font-normal text-slate-400">/ 3</span>
                 </p>
               </div>
               <div>

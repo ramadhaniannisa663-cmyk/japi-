@@ -303,6 +303,7 @@ service cloud.firestore {
                             incoming().diff(existing()).affectedKeys().hasOnly(['activeLoansCount', 'totalBorrowedCount', 'updatedAt']) &&
                             (
                               (incoming().activeLoansCount == existing().activeLoansCount + 1 &&
+                               incoming().activeLoansCount <= 3 &&
                                incoming().totalBorrowedCount == existing().totalBorrowedCount + 1) ||
                               (incoming().activeLoansCount == existing().activeLoansCount - 1 &&
                                incoming().activeLoansCount >= 0 &&
@@ -332,6 +333,9 @@ service cloud.firestore {
                     exists(/databases/$(database)/documents/books/$(incoming().bookId)) &&
                     exists(/databases/$(database)/documents/members/$(request.auth.uid)) &&
                     get(/databases/$(database)/documents/members/$(request.auth.uid)).data.status == 'active' &&
+                    get(/databases/$(database)/documents/members/$(request.auth.uid)).data.activeLoansCount < 3 &&
+                    getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.activeLoansCount ==
+                      get(/databases/$(database)/documents/members/$(request.auth.uid)).data.activeLoansCount + 1 &&
                     getAfter(/databases/$(database)/documents/books/$(incoming().bookId)).data.availableCopies ==
                       get(/databases/$(database)/documents/books/$(incoming().bookId)).data.availableCopies - 1;
       allow update: if isValidId(loanId) && isSignedIn() && isValidLoan(incoming()) &&

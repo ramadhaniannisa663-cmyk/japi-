@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
-import { CheckCircle2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, CheckCircle2, X } from 'lucide-react';
 import { Book, Lang, Loan, Member } from '../types/library';
 import { CATEGORY_LABELS, getCopy } from '../i18n/translations';
 import { BookCover } from './BookCover';
+
+export const MAX_ACTIVE_LOANS = 3;
 
 interface BookDetailModalProps {
   book: Book | null;
@@ -14,6 +16,7 @@ interface BookDetailModalProps {
   onClose: () => void;
   onBorrow: (book: Book, durationDays: number) => Promise<void>;
   onOpenAuth: () => void;
+  onGoLoans: () => void;
 }
 
 export const BookDetailModal: React.FC<BookDetailModalProps> = ({
@@ -26,6 +29,7 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   onClose,
   onBorrow,
   onOpenAuth,
+  onGoLoans,
 }) => {
   const t = getCopy(lang);
   const [durationDays, setDurationDays] = useState<number>(14);
@@ -33,18 +37,31 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [successDone, setSuccessDone] = useState(false);
 
+  // Reset modal feedback state whenever a different book is opened
+  useEffect(() => {
+    setDurationDays(14);
+    setErrorMsg('');
+    setSuccessDone(false);
+    setSubmitting(false);
+  }, [book?.id]);
+
   if (!book) return null;
 
   const title = lang === 'en' ? book.titleEn : book.title;
   const synopsis = lang === 'en' ? book.synopsisEn : book.synopsisId;
-  const alreadyBorrowed = activeLoans.some(
-    (loan) => loan.bookId === book.id && loan.status !== 'returned'
-  );
+  const currentActiveList = activeLoans.filter((loan) => loan.status !== 'returned');
+  const activeCount = Math.max(currentActiveList.length, member?.activeLoansCount ?? 0);
+  const alreadyBorrowed = currentActiveList.some((loan) => loan.bookId === book.id);
+  const reachedMaxQuota = activeCount >= MAX_ACTIVE_LOANS;
   const isSuspended = member?.status === 'suspended';
   const outOfStock = book.availableCopies <= 0;
 
   const handleConfirm = async () => {
     setErrorMsg('');
+    if (reachedMaxQuota) {
+      setErrorMsg(t.bookModal.maxQuotaReachedDesc);
+      return;
+    }
     setSubmitting(true);
     try {
       await onBorrow(book, durationDays);
@@ -130,8 +147,38 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
               </div>
             </dl>
 
+            {/* Active Loan Quota Meter for Signed-In Members */}
+            {isSignedIn && !isPreviewMode && (
+              <div className="space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--text-muted)]">{t.bookModal.quotaLabel}</span>
+                  <span
+                    className={`font-mono-tabular font-semibold ${
+                      reachedMaxQuota
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {Math.min(activeCount, MAX_ACTIVE_LOANS)} / {MAX_ACTIVE_LOANS}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      reachedMaxQuota
+                        ? 'bg-amber-600 dark:bg-amber-500'
+                        : 'bg-[var(--text-primary)]'
+                    }`}
+                    style={{
+                      width: `${Math.min(100, (activeCount / MAX_ACTIVE_LOANS) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
             {successDone ? (
-              <div className="p-4 rounded-md border border-emerald-600/30 bg-emerald-500/10 space-y-2">
+              <div className="p-4 rounded-md border border-emerald-600/30 bg-emerald-500/10 space-y-3">
                 <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-medium text-sm">
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>{t.bookModal.borrowSuccessTitle}</span>
@@ -139,6 +186,17 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                 <p className="text-xs text-[var(--text-secondary)]">
                   {t.bookModal.borrowSuccessMsg}
                 </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onGoLoans();
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] underline cursor-pointer"
+                >
+                  <span>{t.bookModal.goToLoansBtn}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             ) : (
               <div className="space-y-4">
@@ -166,9 +224,42 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
                     {t.bookModal.accountSuspended}
                   </p>
                 ) : alreadyBorrowed ? (
-                  <p className="text-xs font-medium text-[var(--text-secondary)]">
-                    {t.bookModal.alreadyBorrowed}
-                  </p>
+                  <div className="p-4 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] space-y-2.5">
+                    <p className="text-xs font-medium text-[var(--text-primary)]">
+                      {t.bookModal.alreadyBorrowed}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onGoLoans();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                    >
+                      <span>{t.bookModal.goToLoansBtn}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : reachedMaxQuota ? (
+                  <div className="p-4 rounded-md border border-amber-500/35 bg-amber-500/10 space-y-2.5">
+                    <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                      {t.bookModal.maxQuotaReachedTitle}
+                    </p>
+                    <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                      {t.bookModal.maxQuotaReachedDesc}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onGoLoans();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-[var(--accent-bg)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                    >
+                      <span>{t.bookModal.goToLoansBtn}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 ) : outOfStock ? (
                   <p className="text-xs font-medium text-amber-700 dark:text-amber-400">
                     {t.bookModal.outOfStock}
